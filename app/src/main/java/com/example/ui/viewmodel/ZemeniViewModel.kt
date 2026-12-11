@@ -1,0 +1,1277 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiLegalRepository
+import com.example.data.firestore.ZemeniFirestoreRepository
+import com.example.data.model.AppLanguage
+import com.example.data.model.ChatMessage
+import com.example.data.model.DraftGrade
+import com.example.data.model.DraftType
+import com.example.data.model.LegalCase
+import com.example.data.model.MessageRole
+import com.example.data.model.StyleDoc
+import com.example.data.model.UserSettingsDoc
+import com.example.data.model.ZemeniModelOption
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.ui.i18n.ZemeniI18n
+import com.example.util.DocumentImportHelper
+import com.example.util.ExtractedDocumentInput
+import com.example.util.LockedPdfPayload
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class ZemeniTab {
+    CHAT,
+    SUMMARY,
+    DRAFT,
+    ARCHIVES,
+    STYLE,
+}
+
+data class DraftRefineTurn(
+    val id: String,
+    val instruction: String,
+    val resultNotice: String,
+)
+
+sealed interface StreamLoadState<out T> {
+    data object Loading : StreamLoadState<Nothing>
+    data class Success<T>(val data: T) : StreamLoadState<T>
+    data class Error(val message: String) : StreamLoadState<Nothing>
+}
+
+data class ZemeniUiState(
+    val selectedTab: ZemeniTab = ZemeniTab.CHAT,
+    val language: AppLanguage = AppLanguage.AMHARIC,
+    val model: ZemeniModelOption = ZemeniModelOption.HYDROGEN,
+    val courtName: String = "",
+    val activeCaseId: String = "",
+    val chatInput: String = "",
+    val rawPleadingsInput: String = "",
+    val summaryDraft: String = "",
+    val draftEditorText: String = "",
+    val selectedDraftType: DraftType = DraftType.RULING,
+    val selectedDraftGrade: DraftGrade = DraftGrade.NONE,
+    val refineInput: String = "",
+    val draftRefineTurnsByCase: Map<String, List<DraftRefineTurn>> = emptyMap(),
+    val styleGuideText: String = "",
+    val archiveSearchQuery: String = "",
+    val archiveCaseTypeFilter: String? = null,
+    val isImportingDocs: Boolean = false,
+    val chatPendingImages: List<Uri> = emptyList(),
+    val summaryPendingImages: List<Uri> = emptyList(),
+    val isGenerating: Boolean = false,
+    val generatingTarget: ZemeniTab? = null,
+    val streamingChatText: String? = null,
+    val errorMessage: String? = null,
+    val snackbarMessage: String? = null,
+)
+
+class ZemeniViewModel(
+    private val firestoreRepo: ZemeniFirestoreRepository,
+    private val aiRepo: AiLegalRepository,
+    private val prefsRepo: UserPreferencesRepository,
+    private val currentUserId: String,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ZemeniUiState())
+    val uiState: StateFlow<ZemeniUiState> = _uiState.asStateFlow()
+
+    val casesState: StateFlow<StreamLoadState<List<LegalCase>>> = firestoreRepo.observeCases(currentUserId)
+        .map<List<LegalCase>, StreamLoadState<List<LegalCase>>> { StreamLoadState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing cases", rootError)
+            emit(StreamLoadState.Error(rootError.localizedMessage ?: "Failed to load cases"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = StreamLoadState.Loading
+        )
+
+    val styleDocsState: StateFlow<StreamLoadState<List<StyleDoc>>> = firestoreRepo.observeStyleDocs(currentUserId)
+        .map<List<StyleDoc>, StreamLoadState<List<StyleDoc>>> { StreamLoadState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing style docs", rootError)
+            emit(StreamLoadState.Error(rootError.localizedMessage ?: "Failed to load style docs"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = StreamLoadState.Loading
+        )
+
+    private val userSettingsFlow: StateFlow<UserSettingsDoc?> = firestoreRepo.observeUserSettings(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing settings", firestoreError ?: error)
+            emit(null)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    @Suppress("OPT_IN_USAGE")
+    val messagesState: StateFlow<StreamLoadState<List<ChatMessage>>> = _uiState
+        .map { it.activeCaseId }
+        .distinctUntilChanged()
+        .flatMapLatest { caseId ->
+            if (caseId.isBlank()) {
+                flowOf(StreamLoadState.Success(emptyList()))
+            } else {
+                firestoreRepo.observeMessages(currentUserId, caseId)
+                    .map<List<ChatMessage>, StreamLoadState<List<ChatMessage>>> {
+                        StreamLoadState.Success(it)
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing messages", rootError)
+                        emit(StreamLoadState.Error(rootError.localizedMessage ?: "Failed to load messages"))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = StreamLoadState.Loading
+        )
+
+    private var syncedCaseId: String = ""
+    private var syncedStyleFromServer: Boolean = false
+
+    init {
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { local ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        language = local.language,
+                        model = local.model,
+                        courtName = cur.courtName.ifEmpty { local.courtName },
+                        activeCaseId = cur.activeCaseId.ifEmpty { local.activeCaseId },
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            val strings = ZemeniI18n.get(_uiState.value.language)
+            val result = firestoreRepo.ensureBootstrap(
+                userId = currentUserId,
+                defaultLanguage = _uiState.value.language,
+                defaultCaseTitle = strings.defaultCaseTitle,
+                defaultCaseCategory = strings.defaultCaseCategory,
+                welcomeBotText = strings.welcomeMessage,
+            )
+            result.onSuccess { defaultCaseId ->
+                if (!defaultCaseId.isNullOrBlank() && _uiState.value.activeCaseId.isBlank()) {
+                    selectCase(defaultCaseId)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+
+        viewModelScope.launch {
+            userSettingsFlow.collect { settings ->
+                if (settings != null && !syncedStyleFromServer) {
+                    syncedStyleFromServer = true
+                    _uiState.update { cur ->
+                        cur.copy(
+                            courtName = settings.courtName,
+                            language = settings.languageEnum(),
+                            model = settings.modelEnum(),
+                            styleGuideText = settings.styleGuide,
+                        )
+                    }
+                    prefsRepo.setLanguage(settings.languageEnum())
+                    prefsRepo.setModel(settings.modelEnum())
+                    prefsRepo.setCourtName(settings.courtName)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(casesState, _uiState.map { it.activeCaseId }.distinctUntilChanged()) { casesLoad, selectedId ->
+                casesLoad to selectedId
+            }.collect { (casesLoad, selectedId) ->
+                if (casesLoad is StreamLoadState.Success) {
+                    val list = casesLoad.data
+                    val active = list.firstOrNull { it.id == selectedId } ?: list.firstOrNull()
+                    if (active != null && active.id != selectedId) {
+                        selectCase(active.id)
+                    } else if (active != null && active.id != syncedCaseId) {
+                        syncedCaseId = active.id
+                        _uiState.update {
+                            it.copy(
+                                summaryDraft = active.summary,
+                                draftEditorText = active.draft,
+                                selectedDraftType = active.draftTypeEnum(),
+                                selectedDraftGrade = active.draftGradeEnum(),
+                            )
+                        }
+                    } else if (active == null && selectedId.isNotBlank()) {
+                        syncedCaseId = ""
+                        _uiState.update {
+                            it.copy(
+                                activeCaseId = "",
+                                summaryDraft = "",
+                                draftEditorText = "",
+                                selectedDraftGrade = DraftGrade.NONE,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: ZemeniTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectCase(caseId: String) {
+        val cases = (casesState.value as? StreamLoadState.Success)?.data.orEmpty()
+        val chosen = cases.firstOrNull { it.id == caseId }
+        syncedCaseId = caseId
+        _uiState.update {
+            it.copy(
+                activeCaseId = caseId,
+                summaryDraft = chosen?.summary ?: "",
+                draftEditorText = chosen?.draft ?: "",
+                selectedDraftType = chosen?.draftTypeEnum() ?: it.selectedDraftType,
+                selectedDraftGrade = chosen?.draftGradeEnum() ?: DraftGrade.NONE,
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.setActiveCaseId(caseId)
+        }
+    }
+
+    fun updateLanguage(language: AppLanguage) {
+        _uiState.update { it.copy(language = language) }
+        viewModelScope.launch {
+            prefsRepo.setLanguage(language)
+            firestoreRepo.upsertUserSettings(userId = currentUserId, language = language)
+        }
+    }
+
+    fun updateSettings(
+        language: AppLanguage,
+        model: ZemeniModelOption,
+        courtName: String,
+    ) {
+        val cleanCourt = courtName.trim().take(120)
+        _uiState.update {
+            it.copy(
+                language = language,
+                model = model,
+                courtName = cleanCourt,
+                snackbarMessage = ZemeniI18n.get(language).savedNotice,
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.setLanguage(language)
+            prefsRepo.setModel(model)
+            prefsRepo.setCourtName(cleanCourt)
+            val res = firestoreRepo.upsertUserSettings(
+                userId = currentUserId,
+                courtName = cleanCourt,
+                language = language,
+                model = model,
+            )
+            res.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun onChatInputChange(text: String) {
+        _uiState.update { it.copy(chatInput = text) }
+    }
+
+    fun prefillChatPrompt(prompt: String) {
+        _uiState.update {
+            it.copy(
+                chatInput = prompt,
+                selectedTab = ZemeniTab.CHAT,
+            )
+        }
+    }
+
+    fun appendVoiceDictation(transcript: String) {
+        if (transcript.isBlank()) return
+        _uiState.update { cur ->
+            val updated = if (cur.chatInput.isBlank()) transcript else "${cur.chatInput} $transcript"
+            cur.copy(chatInput = updated)
+        }
+    }
+
+    fun addChatImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(chatPendingImages = (cur.chatPendingImages + uris).distinct().take(10))
+        }
+    }
+
+    fun removeChatImage(index: Int) {
+        _uiState.update { cur ->
+            val list = cur.chatPendingImages.toMutableList()
+            if (index in list.indices) list.removeAt(index)
+            cur.copy(chatPendingImages = list)
+        }
+    }
+
+    fun addSummaryImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(summaryPendingImages = (cur.summaryPendingImages + uris).distinct().take(10))
+        }
+    }
+
+    fun removeSummaryImage(index: Int) {
+        _uiState.update { cur ->
+            val list = cur.summaryPendingImages.toMutableList()
+            if (index in list.indices) list.removeAt(index)
+            cur.copy(summaryPendingImages = list)
+        }
+    }
+
+    fun onRawPleadingsChange(text: String) {
+        _uiState.update { it.copy(rawPleadingsInput = text) }
+    }
+
+    fun onSummaryDraftChange(text: String) {
+        _uiState.update { it.copy(summaryDraft = text) }
+    }
+
+    fun onDraftEditorChange(text: String) {
+        _uiState.update { it.copy(draftEditorText = text) }
+    }
+
+    fun onDraftTypeChange(type: DraftType) {
+        _uiState.update { it.copy(selectedDraftType = type) }
+        val caseId = _uiState.value.activeCaseId
+        if (caseId.isNotBlank()) {
+            viewModelScope.launch {
+                firestoreRepo.updateCaseFields(currentUserId, caseId, draftType = type)
+            }
+        }
+    }
+
+    fun onDraftGradeChange(grade: DraftGrade) {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        _uiState.update { it.copy(selectedDraftGrade = grade) }
+        val caseId = _uiState.value.activeCaseId
+        if (caseId.isNotBlank()) {
+            viewModelScope.launch {
+                firestoreRepo.updateCaseFields(
+                    userId = currentUserId,
+                    caseId = caseId,
+                    draftGrade = grade,
+                ).onSuccess {
+                    _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                }
+            }
+        }
+    }
+
+    fun toggleCaseArchived(caseId: String, archived: Boolean) {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        viewModelScope.launch {
+            firestoreRepo.updateCaseFields(
+                userId = currentUserId,
+                caseId = caseId,
+                archived = archived,
+            ).onSuccess {
+                _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun onRefineInputChange(text: String) {
+        _uiState.update { it.copy(refineInput = text) }
+    }
+
+    fun onArchiveSearchChange(query: String) {
+        _uiState.update { it.copy(archiveSearchQuery = query) }
+    }
+
+    fun onArchiveCaseTypeFilterChange(caseType: String?) {
+        _uiState.update { it.copy(archiveCaseTypeFilter = caseType) }
+    }
+
+    fun onStyleGuideChange(text: String) {
+        _uiState.update { it.copy(styleGuideText = text) }
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(errorMessage = null, snackbarMessage = null) }
+    }
+
+    fun showNotice(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
+    fun createNewCase(title: String, category: String) {
+        viewModelScope.launch {
+            val strings = ZemeniI18n.get(_uiState.value.language)
+            val cleanTitle = title.trim().ifEmpty { strings.defaultCaseTitle }
+            val cleanCategory = category.trim().ifEmpty { strings.defaultCaseCategory }
+            val result = firestoreRepo.createCase(
+                userId = currentUserId,
+                title = cleanTitle,
+                category = cleanCategory,
+            )
+            result.onSuccess { newId ->
+                firestoreRepo.addMessage(
+                    userId = currentUserId,
+                    caseId = newId,
+                    role = MessageRole.BOT,
+                    text = strings.welcomeMessage,
+                )
+                selectCase(newId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun deleteCase(caseId: String) {
+        viewModelScope.launch {
+            val result = firestoreRepo.deleteCase(currentUserId, caseId)
+            result.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    private fun currentActiveCase(): LegalCase? {
+        val list = (casesState.value as? StreamLoadState.Success)?.data.orEmpty()
+        return list.firstOrNull { it.id == _uiState.value.activeCaseId } ?: list.firstOrNull()
+    }
+
+    fun sendChatMessage(context: Context, overridePrompt: String? = null) {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val prompt = (overridePrompt ?: snapshot.chatInput).trim()
+        val imageUris = if (overridePrompt == null) snapshot.chatPendingImages else emptyList()
+        if (prompt.isEmpty() && imageUris.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needInputWarning) }
+            return
+        }
+
+        val caseId = snapshot.activeCaseId
+        if (caseId.isBlank()) return
+
+        if (overridePrompt == null) {
+            _uiState.update { it.copy(chatInput = "", chatPendingImages = emptyList()) }
+        }
+
+        viewModelScope.launch {
+            val displayUserText = prompt.ifBlank { "[${imageUris.size} photo(s)]" }
+            val historyBefore = (messagesState.value as? StreamLoadState.Success)?.data.orEmpty()
+
+            firestoreRepo.addMessage(
+                userId = currentUserId,
+                caseId = caseId,
+                role = MessageRole.USER,
+                text = displayUserText,
+                attachmentCount = imageUris.size,
+            ).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isGenerating = true,
+                    generatingTarget = ZemeniTab.CHAT,
+                    streamingChatText = "",
+                    errorMessage = null,
+                )
+            }
+
+            try {
+                val bitmaps = imageUris.mapNotNull { uri ->
+                    aiRepo.decodeAndCompressBitmap(context, uri)
+                }
+                val reply = aiRepo.streamChatTurn(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    activeCase = currentActiveCase(),
+                    styleGuide = snapshot.styleGuideText,
+                    historyMessages = historyBefore,
+                    userPrompt = prompt,
+                    bitmaps = bitmaps,
+                ) { partial ->
+                    _uiState.update { it.copy(streamingChatText = partial) }
+                }
+
+                if (reply.isNotBlank()) {
+                    firestoreRepo.addMessage(
+                        userId = currentUserId,
+                        caseId = caseId,
+                        role = MessageRole.BOT,
+                        text = reply,
+                    ).onFailure { err ->
+                        _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                    }
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Model returned an empty response.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Chat timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Chat failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "AI request failed.") }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        generatingTarget = null,
+                        streamingChatText = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendTextToSummary(text: String) {
+        val caseId = _uiState.value.activeCaseId
+        val combined = if (_uiState.value.summaryDraft.isBlank()) text else "${_uiState.value.summaryDraft}\n\n$text"
+        _uiState.update {
+            it.copy(
+                summaryDraft = combined,
+                selectedTab = ZemeniTab.SUMMARY,
+            )
+        }
+        if (caseId.isNotBlank()) {
+            viewModelScope.launch {
+                firestoreRepo.updateCaseFields(currentUserId, caseId, summary = combined)
+            }
+        }
+    }
+
+    fun sendTextToDraft(text: String) {
+        val caseId = _uiState.value.activeCaseId
+        val combined = if (_uiState.value.draftEditorText.isBlank()) text else "${_uiState.value.draftEditorText}\n\n$text"
+        _uiState.update {
+            it.copy(
+                draftEditorText = combined,
+                selectedTab = ZemeniTab.DRAFT,
+            )
+        }
+        if (caseId.isNotBlank()) {
+            viewModelScope.launch {
+                firestoreRepo.updateCaseFields(currentUserId, caseId, draft = combined)
+            }
+        }
+    }
+
+    fun saveSummary() {
+        val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        if (caseId.isBlank()) return
+        viewModelScope.launch {
+            firestoreRepo.updateCaseFields(
+                userId = currentUserId,
+                caseId = caseId,
+                summary = _uiState.value.summaryDraft,
+            ).onSuccess {
+                _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun summarizeWithAi(context: Context) {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        if (snapshot.rawPleadingsInput.isBlank() && snapshot.summaryPendingImages.isEmpty() && snapshot.summaryDraft.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needInputWarning) }
+            return
+        }
+        val caseId = snapshot.activeCaseId
+        if (caseId.isBlank()) return
+
+        val imagesToProcess = snapshot.summaryPendingImages
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                generatingTarget = ZemeniTab.SUMMARY,
+                summaryPendingImages = emptyList(),
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val bitmaps = imagesToProcess.mapNotNull { aiRepo.decodeAndCompressBitmap(context, it) }
+                val resultText = aiRepo.streamCaseSummary(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    activeCase = currentActiveCase(),
+                    styleGuide = snapshot.styleGuideText,
+                    rawPleadings = snapshot.rawPleadingsInput,
+                    existingSummary = snapshot.summaryDraft,
+                    bitmaps = bitmaps,
+                ) { partial ->
+                    _uiState.update { it.copy(summaryDraft = partial) }
+                }
+                if (resultText.isNotBlank()) {
+                    _uiState.update { it.copy(summaryDraft = resultText) }
+                    firestoreRepo.updateCaseFields(currentUserId, caseId, summary = resultText)
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Model returned an empty summary.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Summary timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Summary failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Summarization failed.") }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, generatingTarget = null) }
+            }
+        }
+    }
+
+    fun saveDraft() {
+        val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        if (caseId.isBlank()) return
+        viewModelScope.launch {
+            firestoreRepo.updateCaseFields(
+                userId = currentUserId,
+                caseId = caseId,
+                draft = _uiState.value.draftEditorText,
+                draftType = _uiState.value.selectedDraftType,
+            ).onSuccess {
+                _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    private fun styleReferenceDocs(): List<StyleDoc> =
+        (styleDocsState.value as? StreamLoadState.Success)?.data
+            ?.filter { it.styleReference }
+            .orEmpty()
+
+    private fun excellentCases(): List<LegalCase> =
+        (casesState.value as? StreamLoadState.Success)?.data
+            ?.filter { it.draftGradeEnum() == DraftGrade.EXCELLENT && it.draft.isNotBlank() }
+            .orEmpty()
+
+    fun generateDraftWithAi() {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val caseId = snapshot.activeCaseId
+        if (caseId.isBlank()) return
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                generatingTarget = ZemeniTab.DRAFT,
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val recentMsgs = (messagesState.value as? StreamLoadState.Success)?.data.orEmpty()
+                val draftText = aiRepo.streamRulingOrJudgmentDraft(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    activeCase = currentActiveCase(),
+                    styleGuide = snapshot.styleGuideText,
+                    styleRefs = styleReferenceDocs(),
+                    excellentCases = excellentCases(),
+                    draftType = snapshot.selectedDraftType,
+                    summaryText = snapshot.summaryDraft,
+                    recentMessages = recentMsgs,
+                ) { partial ->
+                    _uiState.update { it.copy(draftEditorText = partial) }
+                }
+                if (draftText.isNotBlank()) {
+                    _uiState.update { it.copy(draftEditorText = draftText) }
+                    firestoreRepo.updateCaseFields(
+                        userId = currentUserId,
+                        caseId = caseId,
+                        draft = draftText,
+                        draftType = snapshot.selectedDraftType,
+                    )
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Model returned an empty draft.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Draft generation timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Draft generation failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Draft generation failed.") }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, generatingTarget = null) }
+            }
+        }
+    }
+
+    fun refineDraftWithAi(overrideInstruction: String? = null) {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val instruction = (overrideInstruction ?: snapshot.refineInput).trim()
+        if (instruction.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needInputWarning) }
+            return
+        }
+        if (snapshot.draftEditorText.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needDraftFirstNotice) }
+            return
+        }
+        val caseId = snapshot.activeCaseId
+        if (caseId.isBlank()) return
+
+        _uiState.update {
+            it.copy(
+                refineInput = if (overrideInstruction == null) "" else it.refineInput,
+                isGenerating = true,
+                generatingTarget = ZemeniTab.DRAFT,
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val revisedDraft = aiRepo.streamRefineDraft(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    activeCase = currentActiveCase(),
+                    styleGuide = snapshot.styleGuideText,
+                    styleRefs = styleReferenceDocs(),
+                    excellentCases = excellentCases(),
+                    draftType = snapshot.selectedDraftType,
+                    currentDraft = snapshot.draftEditorText,
+                    refinementInstruction = instruction,
+                ) { partial ->
+                    _uiState.update { it.copy(draftEditorText = partial) }
+                }
+                if (revisedDraft.isNotBlank()) {
+                    val turn = DraftRefineTurn(
+                        id = "${System.currentTimeMillis()}",
+                        instruction = instruction,
+                        resultNotice = "${strings.refineAppliedPrefix}${instruction.take(80)}",
+                    )
+                    _uiState.update { cur ->
+                        val existing = cur.draftRefineTurnsByCase[caseId].orEmpty()
+                        cur.copy(
+                            draftEditorText = revisedDraft,
+                            draftRefineTurnsByCase = cur.draftRefineTurnsByCase + (caseId to (existing + turn)),
+                        )
+                    }
+                    firestoreRepo.updateCaseFields(
+                        userId = currentUserId,
+                        caseId = caseId,
+                        draft = revisedDraft,
+                        draftType = snapshot.selectedDraftType,
+                    )
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Model returned an empty revision.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Draft refinement timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Draft refinement failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Draft refinement failed.") }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, generatingTarget = null) }
+            }
+        }
+    }
+
+    fun importArchiveDocuments(
+        context: Context,
+        uris: List<Uri>,
+        caseType: String,
+        markAsStyleRef: Boolean,
+    ) {
+        if (uris.isEmpty() || _uiState.value.isImportingDocs) return
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val cleanCaseType = caseType.trim().ifEmpty { strings.defaultCaseCategory }
+
+        _uiState.update {
+            it.copy(
+                isImportingDocs = true,
+                snackbarMessage = strings.importingFilesNotice,
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            var addedCount = 0
+            try {
+                val extractedDocs = DocumentImportHelper.extractDocuments(context, uris)
+                for (doc in extractedDocs) {
+                    val textBody = when (doc) {
+                        is ExtractedDocumentInput.PlainText -> doc.text
+                        is ExtractedDocumentInput.PdfPages -> {
+                            try {
+                                aiRepo.extractTextFromPdfPages(
+                                    preferredModel = _uiState.value.model,
+                                    fileName = doc.fileName,
+                                    pageBitmaps = doc.pageBitmaps,
+                                )
+                            } finally {
+                                doc.pageBitmaps.forEach { bmp ->
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            }
+                        }
+                    }.trim()
+
+                    if (textBody.isNotBlank()) {
+                        firestoreRepo.addStyleDoc(
+                            userId = currentUserId,
+                            name = doc.fileName,
+                            content = textBody,
+                            caseType = cleanCaseType,
+                            styleReference = markAsStyleRef,
+                            sourceKind = "UPLOAD",
+                        ).onSuccess {
+                            addedCount++
+                        }.onFailure { err ->
+                            _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                        }
+                    }
+                }
+                if (addedCount > 0) {
+                    _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Import archive documents failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Failed to import documents.") }
+            } finally {
+                _uiState.update { it.copy(isImportingDocs = false) }
+            }
+        }
+    }
+
+    fun addPastedArchiveDocument(
+        title: String,
+        content: String,
+        caseType: String,
+        markAsStyleRef: Boolean,
+    ) {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val cleanContent = content.trim()
+        if (cleanContent.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needInputWarning) }
+            return
+        }
+        val cleanTitle = title.trim().ifEmpty { "Decision_${System.currentTimeMillis() % 10000}" }
+        val cleanCaseType = caseType.trim().ifEmpty { strings.defaultCaseCategory }
+
+        viewModelScope.launch {
+            firestoreRepo.addStyleDoc(
+                userId = currentUserId,
+                name = cleanTitle,
+                content = cleanContent,
+                caseType = cleanCaseType,
+                styleReference = markAsStyleRef,
+                sourceKind = "PASTE",
+            ).onSuccess {
+                _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun toggleStyleDocReference(docId: String, currentStyleRef: Boolean) {
+        viewModelScope.launch {
+            firestoreRepo.updateStyleDoc(
+                userId = currentUserId,
+                docId = docId,
+                styleReference = !currentStyleRef,
+            ).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun updateStyleDocCaseType(docId: String, newCaseType: String) {
+        viewModelScope.launch {
+            firestoreRepo.updateStyleDoc(
+                userId = currentUserId,
+                docId = docId,
+                caseType = newCaseType,
+            ).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun deleteStyleDoc(docId: String) {
+        viewModelScope.launch {
+            firestoreRepo.deleteStyleDoc(currentUserId, docId).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun saveStyleGuide() {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        viewModelScope.launch {
+            firestoreRepo.upsertUserSettings(
+                userId = currentUserId,
+                styleGuide = _uiState.value.styleGuideText,
+            ).onSuccess {
+                _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+            }
+        }
+    }
+
+    fun learnStyleWithAi() {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val docs = styleReferenceDocs().ifEmpty {
+            (styleDocsState.value as? StreamLoadState.Success)?.data.orEmpty()
+        }
+        val excellentPairs = excellentCases().map { "${it.title} (${it.category}) [Excellent]" to it.draft }
+        val combinedInputs = docs.map { "${it.name} [${it.caseType}]" to it.content } + excellentPairs
+
+        if (combinedInputs.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = strings.needDocWarning) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                generatingTarget = ZemeniTab.STYLE,
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val guide = aiRepo.streamLearnStyleGuide(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    docsText = combinedInputs,
+                ) { partial ->
+                    _uiState.update { it.copy(styleGuideText = partial) }
+                }
+                if (guide.isNotBlank()) {
+                    _uiState.update { it.copy(styleGuideText = guide) }
+                    firestoreRepo.upsertUserSettings(userId = currentUserId, styleGuide = guide)
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Model returned an empty style guide.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Learn style timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Learn style failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Style analysis failed.") }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, generatingTarget = null) }
+            }
+        }
+    }
+
+    suspend fun buildJsonBackup(): String {
+        val cases = (casesState.value as? StreamLoadState.Success)?.data.orEmpty()
+        val styleDocs = (styleDocsState.value as? StreamLoadState.Success)?.data.orEmpty()
+        val casesJson = JSONArray()
+        for (c in cases) {
+            val msgs = firestoreRepo.getMessagesForCaseOnce(currentUserId, c.id)
+            val msgsArray = JSONArray()
+            msgs.forEach { m ->
+                msgsArray.put(
+                    JSONObject().apply {
+                        put("role", m.role)
+                        put("text", m.text)
+                        put("attachmentCount", m.attachmentCount)
+                    }
+                )
+            }
+            casesJson.put(
+                JSONObject().apply {
+                    put("title", c.title)
+                    put("category", c.category)
+                    put("summary", c.summary)
+                    put("draft", c.draft)
+                    put("draftType", c.draftType)
+                    put("draftGrade", c.draftGrade)
+                    put("archived", c.archived)
+                    put("messages", msgsArray)
+                }
+            )
+        }
+        val docsJson = JSONArray()
+        styleDocs.forEach { d ->
+            docsJson.put(
+                JSONObject().apply {
+                    put("name", d.name)
+                    put("content", d.content)
+                    put("caseType", d.caseType)
+                    put("styleReference", d.styleReference)
+                    put("sourceKind", d.sourceKind)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("app", "zemeni")
+            put("version", 3)
+            put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
+            put("courtName", _uiState.value.courtName)
+            put("language", _uiState.value.language.name)
+            put("styleGuide", _uiState.value.styleGuideText)
+            put("styleDocs", docsJson)
+            put("cases", casesJson)
+        }.toString(2)
+    }
+
+    fun importJsonBackup(rawJson: String) {
+        viewModelScope.launch {
+            val strings = ZemeniI18n.get(_uiState.value.language)
+            try {
+                val root = JSONObject(rawJson)
+                val incomingStyle = root.optString("styleGuide", "")
+                if (incomingStyle.isNotBlank() && _uiState.value.styleGuideText.isBlank()) {
+                    _uiState.update { it.copy(styleGuideText = incomingStyle) }
+                    firestoreRepo.upsertUserSettings(userId = currentUserId, styleGuide = incomingStyle)
+                }
+                val docsArray = root.optJSONArray("styleDocs")
+                if (docsArray != null) {
+                    for (i in 0 until docsArray.length()) {
+                        val item = docsArray.optJSONObject(i) ?: continue
+                        val name = item.optString("name", "")
+                        val content = item.optString("content", "")
+                        val caseType = item.optString("caseType", strings.defaultCaseCategory)
+                        val styleRef = item.optBoolean("styleReference", true)
+                        val sourceKind = item.optString("sourceKind", "UPLOAD")
+                        if (name.isNotBlank() && content.isNotBlank()) {
+                            firestoreRepo.addStyleDoc(
+                                userId = currentUserId,
+                                name = name,
+                                content = content,
+                                caseType = caseType,
+                                styleReference = styleRef,
+                                sourceKind = sourceKind,
+                            )
+                        }
+                    }
+                }
+                val casesArray = root.optJSONArray("cases")
+                var addedCount = 0
+                if (casesArray != null) {
+                    for (i in 0 until casesArray.length()) {
+                        val cObj = casesArray.optJSONObject(i) ?: continue
+                        val title = cObj.optString("title", "").trim()
+                        if (title.isEmpty()) continue
+                        val category = cObj.optString("category", strings.defaultCaseCategory)
+                        val summary = cObj.optString("summary", "")
+                        val draft = cObj.optString("draft", "")
+                        val draftType = DraftType.fromRaw(cObj.optString("draftType", ""))
+                        val draftGrade = DraftGrade.fromRaw(cObj.optString("draftGrade", ""))
+                        val archived = cObj.optBoolean("archived", false)
+                        val created = firestoreRepo.createCase(
+                            userId = currentUserId,
+                            title = title,
+                            category = category,
+                            summary = summary,
+                            draft = draft,
+                            draftType = draftType,
+                            draftGrade = draftGrade,
+                            archived = archived,
+                        )
+                        created.onSuccess { newCaseId ->
+                            addedCount++
+                            val msgs = cObj.optJSONArray("messages")
+                            if (msgs != null) {
+                                for (mIdx in 0 until msgs.length()) {
+                                    val mObj = msgs.optJSONObject(mIdx) ?: continue
+                                    val roleRaw = mObj.optString("role", "BOT").uppercase(Locale.US)
+                                    val role = if (roleRaw == "USER") MessageRole.USER else MessageRole.BOT
+                                    val text = mObj.optString("text", "")
+                                    if (text.isNotBlank()) {
+                                        firestoreRepo.addMessage(currentUserId, newCaseId, role, text)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _uiState.update { it.copy(snackbarMessage = "${strings.importedNoticePrefix}$addedCount") }
+            } catch (e: Exception) {
+                Log.e(TAG, "Import JSON failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Invalid JSON backup file.") }
+            }
+        }
+    }
+
+    fun buildCaseTxtExport(): String {
+        val active = currentActiveCase()
+        val s = _uiState.value
+        val title = active?.title ?: "Zemeni Case"
+        val category = active?.category ?: ""
+        return buildString {
+            appendLine("Case: $title")
+            appendLine("Category: $category")
+            appendLine("==================================================")
+            appendLine("1. Case Summary")
+            appendLine("==================================================")
+            appendLine(s.summaryDraft.ifBlank { "(none)" })
+            appendLine()
+            appendLine("==================================================")
+            appendLine("2. Ruling / Judgment Draft")
+            appendLine("==================================================")
+            appendLine(s.draftEditorText.ifBlank { "(none)" })
+        }
+    }
+
+    fun buildDraftTxtExport(): String {
+        val active = currentActiveCase()
+        val s = _uiState.value
+        return buildString {
+            appendLine("Case: ${active?.title ?: "Zemeni"}")
+            appendLine("Type: ${s.selectedDraftType.name}")
+            appendLine()
+            append(s.draftEditorText)
+        }
+    }
+
+    fun buildCurrentDraftPdfPayload(): LockedPdfPayload {
+        val active = currentActiveCase()
+        val s = _uiState.value
+        val strings = ZemeniI18n.get(s.language)
+        val docLabel = if (s.selectedDraftType == DraftType.RULING) strings.rulingOption else strings.judgmentOption
+        val gradeText = when (s.selectedDraftGrade) {
+            DraftGrade.BAD -> strings.gradeBadLabel
+            DraftGrade.GOOD -> strings.gradeGoodLabel
+            DraftGrade.EXCELLENT -> strings.gradeExcellentLabel
+            DraftGrade.NONE -> ""
+        }
+        return LockedPdfPayload(
+            courtName = s.courtName,
+            title = active?.title ?: strings.defaultCaseTitle,
+            caseType = active?.category.orEmpty(),
+            documentLabel = docLabel,
+            gradeBadge = gradeText,
+            bodyText = s.draftEditorText,
+        )
+    }
+
+    fun buildStyleDocPdfPayload(doc: StyleDoc): LockedPdfPayload {
+        val s = _uiState.value
+        val strings = ZemeniI18n.get(s.language)
+        return LockedPdfPayload(
+            courtName = s.courtName,
+            title = doc.name,
+            caseType = doc.caseType,
+            documentLabel = if (doc.styleReference) strings.styleRefBadge else strings.archivedCaseBadge,
+            gradeBadge = "",
+            bodyText = doc.content,
+        )
+    }
+
+    fun buildCasePdfPayload(legalCase: LegalCase): LockedPdfPayload {
+        val s = _uiState.value
+        val strings = ZemeniI18n.get(s.language)
+        val docLabel = if (legalCase.draftTypeEnum() == DraftType.RULING) strings.rulingOption else strings.judgmentOption
+        val gradeText = when (legalCase.draftGradeEnum()) {
+            DraftGrade.BAD -> strings.gradeBadLabel
+            DraftGrade.GOOD -> strings.gradeGoodLabel
+            DraftGrade.EXCELLENT -> strings.gradeExcellentLabel
+            DraftGrade.NONE -> ""
+        }
+        val body = legalCase.draft.ifBlank { legalCase.summary }
+        return LockedPdfPayload(
+            courtName = s.courtName,
+            title = legalCase.title,
+            caseType = legalCase.category,
+            documentLabel = docLabel,
+            gradeBadge = gradeText,
+            bodyText = body,
+        )
+    }
+
+    private companion object {
+        const val TAG = "ZemeniVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

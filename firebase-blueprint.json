@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user Zemeni preferences, court name, language, AI model, and learned writing style guide.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated user UID."
+        },
+        "courtName": {
+          "type": "string",
+          "description": "Court or bench identifier."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["AMHARIC", "ENGLISH", "OROMO", "TIGRIGNA", "SOMALI"],
+          "description": "Selected UI and AI response language."
+        },
+        "preferredModel": {
+          "type": "string",
+          "enum": ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
+          "description": "Preferred Gemini model name."
+        },
+        "styleGuide": {
+          "type": "string",
+          "description": "Synthesized judicial/legal writing style blueprint."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "courtName", "preferredLanguage", "preferredModel", "styleGuide", "createdAt", "updatedAt"]
+    },
+    "StyleDoc": {
+      "title": "StyleDoc",
+      "description": "Reference document uploaded by the user to train Zemeni's writing style.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Original file or document name."
+        },
+        "content": {
+          "type": "string",
+          "description": "Extracted text content of the reference document."
+        },
+        "caseType": {
+          "type": "string",
+          "description": "Case type category tag for filtering and style matching."
+        },
+        "styleReference": {
+          "type": "boolean",
+          "description": "Whether this archived decision is actively used as a Style Reference."
+        },
+        "sourceKind": {
+          "type": "string",
+          "enum": ["UPLOAD", "PASTE", "ARCHIVED_CASE"],
+          "description": "How this archive/style document was added."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "name", "content", "caseType", "styleReference", "sourceKind", "createdAt", "updatedAt"]
+    },
+    "LegalCase": {
+      "title": "LegalCase",
+      "description": "A legal case workspace containing pleadings summary and ruling/judgment draft.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Case title or docket number."
+        },
+        "category": {
+          "type": "string",
+          "description": "Case category such as civil, appeal, or criminal."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Structured summary of pleadings and arguments."
+        },
+        "draft": {
+          "type": "string",
+          "description": "Draft ruling or judgment text."
+        },
+        "draftType": {
+          "type": "string",
+          "enum": ["RULING", "JUDGMENT"],
+          "description": "Draft classification."
+        },
+        "draftGrade": {
+          "type": "string",
+          "enum": ["NONE", "BAD", "GOOD", "EXCELLENT"],
+          "description": "3-tier judicial quality grade for the case draft."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether the case is closed and archived."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "category", "summary", "draft", "draftType", "draftGrade", "archived", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single turn in a case's Zemeni consultation chat.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "BOT"],
+          "description": "Message author role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "attachmentCount": {
+          "type": "integer",
+          "description": "Number of photos attached to this message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "role", "text", "attachmentCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Stores user preferences and style guide."
+    },
+    "/users/{userId}/styleDocs/{docId}": {
+      "schema": { "$ref": "#/entities/StyleDoc" },
+      "description": "Stores uploaded style reference documents."
+    },
+    "/users/{userId}/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/LegalCase" },
+      "description": "Stores user legal cases, summaries, and drafts."
+    },
+    "/users/{userId}/cases/{caseId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Stores consultation chat messages for a case."
+    }
+  }
+}

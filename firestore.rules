@@ -1,0 +1,153 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.courtName is string && data.courtName.size() <= 120 &&
+             data.preferredLanguage in ['AMHARIC', 'ENGLISH', 'OROMO', 'TIGRIGNA', 'SOMALI'] &&
+             data.preferredModel in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] &&
+             data.styleGuide is string && data.styleGuide.size() <= 40000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStyleDoc(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 30000 &&
+             (!('caseType' in data) || (data.caseType is string && data.caseType.size() >= 1 && data.caseType.size() <= 100)) &&
+             (!('styleReference' in data) || data.styleReference is bool) &&
+             (!('sourceKind' in data) || data.sourceKind in ['UPLOAD', 'PASTE', 'ARCHIVED_CASE']) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLegalCase(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+             data.summary is string && data.summary.size() <= 50000 &&
+             data.draft is string && data.draft.size() <= 80000 &&
+             data.draftType in ['RULING', 'JUDGMENT'] &&
+             (!('draftGrade' in data) || data.draftGrade in ['NONE', 'BAD', 'GOOD', 'EXCELLENT']) &&
+             (!('archived' in data) || data.archived is bool) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.role in ['USER', 'BOT'] &&
+             data.text is string && data.text.size() <= 40000 &&
+             data.attachmentCount is int && data.attachmentCount >= 0 && data.attachmentCount <= 20 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'courtName', 'preferredLanguage', 'preferredModel', 'styleGuide', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'courtName', 'preferredLanguage', 'preferredModel', 'styleGuide', 'createdAt', 'updatedAt']) &&
+                       isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserSettings(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['courtName', 'preferredLanguage', 'preferredModel', 'styleGuide', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /styleDocs/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'content', 'caseType', 'styleReference', 'sourceKind', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'content', 'caseType', 'styleReference', 'sourceKind', 'createdAt', 'updatedAt']) &&
+                         isValidStyleDoc(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         isValidStyleDoc(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'content', 'caseType', 'styleReference', 'sourceKind', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(docId);
+      }
+
+      match /cases/{caseId} {
+        allow get: if isOwner(userId) && isValidId(caseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(caseId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'category', 'summary', 'draft', 'draftType', 'draftGrade', 'archived', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'category', 'summary', 'draft', 'draftType', 'draftGrade', 'archived', 'createdAt', 'updatedAt']) &&
+                         isValidLegalCase(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(caseId) &&
+                         isValidLegalCase(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'summary', 'draft', 'draftType', 'draftGrade', 'archived', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(caseId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(caseId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(caseId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(caseId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'role', 'text', 'attachmentCount', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'role', 'text', 'attachmentCount', 'createdAt']) &&
+                           isValidChatMessage(incoming(), userId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(caseId) &&
+                           isValidId(messageId) &&
+                           isValidChatMessage(incoming(), userId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().role == existing().role &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['text', 'attachmentCount']);
+
+          allow delete: if isOwner(userId) && isValidId(caseId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

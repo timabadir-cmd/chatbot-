@@ -1,0 +1,6 @@
+{
+  "name": "Zemeni ዘመናይ",
+  "description": "Amharic and English AI legal consultation, case summary, and judicial drafting assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

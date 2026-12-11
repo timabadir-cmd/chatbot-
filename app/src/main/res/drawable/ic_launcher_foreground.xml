@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Cyan Diamond inside 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24 L84,54 L54,84 L24,54 Z"
+        android:strokeAlpha="0.85"
+        android:strokeColor="#22D3EE"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+    <!-- Inner Gold Diamond -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,31 L77,54 L54,77 L31,54 Z"
+        android:strokeAlpha="0.92"
+        android:strokeColor="#F59E0B"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.4" />
+    <!-- Bold Gold Z Prism Stroke -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,41.5 H68 L41.5,66.5 H68"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="68"
+                android:endY="66.5"
+                android:startX="40"
+                android:startY="41.5"
+                android:type="linear">
+                <item
+                    android:color="#FEF08A"
+                    android:offset="0.0" />
+                <item
+                    android:color="#F59E0B"
+                    android:offset="0.5" />
+                <item
+                    android:color="#D97706"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Top Cyan Node -->
+    <path
+        android:fillColor="#67E8F9"
+        android:pathData="M54,21.5 A2.5,2.5 0 1,1 53.99,21.5 Z" />
+    <!-- Bottom Gold Node -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M54,81.5 A2.5,2.5 0 1,1 53.99,81.5 Z" />
+    <!-- Left Gold Node -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M24,52 A2.0,2.0 0 1,1 23.99,52 Z" />
+    <!-- Right Cyan Node -->
+    <path
+        android:fillColor="#67E8F9"
+        android:pathData="M84,52 A2.0,2.0 0 1,1 83.99,52 Z" />
+</vector>
