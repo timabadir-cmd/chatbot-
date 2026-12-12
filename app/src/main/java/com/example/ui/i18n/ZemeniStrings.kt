@@ -181,6 +181,17 @@ data class ZemeniStrings(
     val voiceChatSourceTitle: String,
     val voiceDraftSourceTitle: String,
     val voiceExpandReaderDesc: String,
+    // Multiple Google Accounts & Optional Gemini API Key
+    val switchAccountButton: String,
+    val authChooseAccountButton: String,
+    val authMultiAccountHint: String,
+    val recentAccountsLabel: String,
+    val activeAccountBadge: String,
+    val geminiApiKeyLabel: String,
+    val geminiApiKeyHint: String,
+    val geminiApiKeyHelp: String,
+    val clearApiKeyButton: String,
+    val voiceEnterApiKeyBtn: String,
 )
 
 object ZemeniI18n {
@@ -365,6 +376,16 @@ object ZemeniI18n {
         voiceChatSourceTitle = "የዘመናይ ምላሽ",
         voiceDraftSourceTitle = "የውሳኔ / ብይን ረቂቅ",
         voiceExpandReaderDesc = "የድምጽ አንባቢ ዝርዝር ክፈት",
+        switchAccountButton = "መለያ ቀይር / ሌላ Google",
+        authChooseAccountButton = "ከብዙ Google መለያዎች ምረጥ / ጨምር",
+        authMultiAccountHint = "በዚህ መሣሪያ ላይ ያሉ በርካታ የ Google መለያዎችን መጠቀም ወይም አዲስ መለያ መጨመር ይችላሉ።",
+        recentAccountsLabel = "የተጠቀሙባቸው የ Google መለያዎች",
+        activeAccountBadge = "ንቁ",
+        geminiApiKeyLabel = "የ Gemini API Key (አማራጭ)",
+        geminiApiKeyHint = "AIza... (ባዶ ከተተወ Firebase AI ይጠቀማል)",
+        geminiApiKeyHelp = "የራስዎን Gemini API Key ካስገቡ Chat፣ ረቂቅ እና የ Charon ድምጽ ንባብ በቀጥታ በቁልፍዎ ይሰራሉ። ባዶ ከሆነ ነባሪው Firebase AI ይቀጥላል።",
+        clearApiKeyButton = "አጥፋ",
+        voiceEnterApiKeyBtn = "Gemini API Key አስገባ",
     )
 
     private val EnglishStrings = ZemeniStrings(
@@ -543,5 +564,15 @@ object ZemeniI18n {
         voiceChatSourceTitle = "Zemeni Reply",
         voiceDraftSourceTitle = "Ruling / Judgment Draft",
         voiceExpandReaderDesc = "Expand voice reader",
+        switchAccountButton = "Switch / Add Google Account",
+        authChooseAccountButton = "Choose / Add Google Account",
+        authMultiAccountHint = "Sign in with any of your Google accounts or add a new account on this device.",
+        recentAccountsLabel = "Used Google Accounts",
+        activeAccountBadge = "Active",
+        geminiApiKeyLabel = "Gemini API Key (Optional)",
+        geminiApiKeyHint = "AIza... (leave blank for default Firebase AI)",
+        geminiApiKeyHelp = "Enter your own Gemini API key to route chat, drafting, and Charon voice reading through your key. Leave blank to use Firebase AI.",
+        clearApiKeyButton = "Clear",
+        voiceEnterApiKeyBtn = "Set Gemini API Key",
     )
 }

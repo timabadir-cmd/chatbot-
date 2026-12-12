@@ -32,6 +32,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
 
 private const val TAG = "AiLegalRepo"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -228,9 +230,42 @@ class AiLegalRepository {
         historyMessages: List<ChatMessage>,
         userPrompt: String,
         bitmaps: List<Bitmap>,
+        customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
         val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
+        val cleanKey = customApiKey.trim()
+        val effectivePrompt = userPrompt.ifBlank {
+            "Analyze these attached legal document photos carefully."
+        }
+
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray()
+            historyMessages
+                .filter { it.text.isNotBlank() }
+                .takeLast(18)
+                .forEach { msg ->
+                    val roleStr = if (msg.roleEnum() == MessageRole.USER) "user" else "model"
+                    contentsArr.put(
+                        JSONObject()
+                            .put("role", roleStr)
+                            .put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                    )
+                }
+            contentsArr.put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", GeminiRestClient.buildTextAndImagePartArray(effectivePrompt, bitmaps))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
         val trimmedHistory = historyMessages
             .filter { it.text.isNotBlank() }
             .takeLast(18)
@@ -241,10 +276,7 @@ class AiLegalRepository {
 
         val userContent: Content = content("user") {
             bitmaps.forEach { bmp -> image(bmp) }
-            val effectiveText = userPrompt.ifBlank {
-                "Analyze these attached legal document photos carefully."
-            }
-            text(effectiveText)
+            text(effectivePrompt)
         }
 
         return runWithFallback(preferredModel, systemPrompt) { model ->
@@ -270,6 +302,7 @@ class AiLegalRepository {
         rawPleadings: String,
         existingSummary: String,
         bitmaps: List<Bitmap>,
+        customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
         val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
@@ -288,6 +321,22 @@ class AiLegalRepository {
             Newly Pasted Pleadings / Notes:
             ${rawPleadings.take(15000).ifBlank { "(none — analyze attached photos)" }}
         """.trimIndent()
+
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", GeminiRestClient.buildTextAndImagePartArray(promptText, bitmaps))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
 
         val promptContent = content {
             bitmaps.forEach { bmp -> image(bmp) }
@@ -318,6 +367,7 @@ class AiLegalRepository {
         draftType: DraftType,
         summaryText: String,
         recentMessages: List<ChatMessage>,
+        customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
         val systemPrompt = buildSystemInstruction(
@@ -354,6 +404,22 @@ class AiLegalRepository {
             ${chatContext.ifBlank { "(none)" }}
         """.trimIndent()
 
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
         return runWithFallback(preferredModel, systemPrompt) { model ->
             val accumulated = StringBuilder()
             model.generateContentStream(promptText).collect { chunk ->
@@ -378,6 +444,7 @@ class AiLegalRepository {
         draftType: DraftType,
         currentDraft: String,
         refinementInstruction: String,
+        customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
         val systemPrompt = buildSystemInstruction(
@@ -403,6 +470,22 @@ class AiLegalRepository {
             ${currentDraft.take(24000)}
         """.trimIndent()
 
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
         return runWithFallback(preferredModel, systemPrompt) { model ->
             val accumulated = StringBuilder()
             model.generateContentStream(promptText).collect { chunk ->
@@ -421,6 +504,7 @@ class AiLegalRepository {
         language: AppLanguage,
         courtName: String,
         docsText: List<Pair<String, String>>,
+        customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
         val systemPrompt = buildSystemInstruction(language, courtName, null, "")
@@ -440,6 +524,22 @@ class AiLegalRepository {
             $combinedDocs
         """.trimIndent()
 
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
         return runWithFallback(preferredModel, systemPrompt) { model ->
             val accumulated = StringBuilder()
             model.generateContentStream(promptText).collect { chunk ->
@@ -457,6 +557,7 @@ class AiLegalRepository {
         preferredModel: ZemeniModelOption,
         fileName: String,
         pageBitmaps: List<Bitmap>,
+        customApiKey: String = "",
     ): String {
         val systemPrompt = """
             You are a precise legal document OCR and text extractor.
@@ -464,9 +565,25 @@ class AiLegalRepository {
             Preserve headings, paragraph numbers, dates, and case numbers cleanly. Return ONLY the extracted document text without commentary.
         """.trimIndent()
 
+        val instruction = "Extract the full verbatim text of '$fileName' across these ${pageBitmaps.size} page(s)."
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", GeminiRestClient.buildTextAndImagePartArray(instruction, pageBitmaps))
+            )
+            return GeminiRestClient.generateSingleTurnContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+            )
+        }
+
         val promptContent = content {
             pageBitmaps.forEach { bmp -> image(bmp) }
-            text("Extract the full verbatim text of '$fileName' across these ${pageBitmaps.size} page(s).")
+            text(instruction)
         }
 
         return runWithFallback(preferredModel, systemPrompt) { model ->

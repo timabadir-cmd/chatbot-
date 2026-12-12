@@ -16,6 +16,7 @@ import com.example.data.model.MessageRole
 import com.example.data.model.StyleDoc
 import com.example.data.model.UserSettingsDoc
 import com.example.data.model.ZemeniModelOption
+import com.example.data.preferences.KnownGoogleAccount
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.ui.i18n.ZemeniI18n
 import com.example.util.DocumentImportHelper
@@ -88,6 +89,8 @@ data class ZemeniUiState(
     val isGenerating: Boolean = false,
     val generatingTarget: ZemeniTab? = null,
     val streamingChatText: String? = null,
+    val geminiApiKey: String = "",
+    val knownAccounts: List<KnownGoogleAccount> = emptyList(),
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
 )
@@ -193,12 +196,15 @@ class ZemeniViewModel(
     init {
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { local ->
+                voiceController.setCustomApiKey(local.geminiApiKey)
                 _uiState.update { cur ->
                     cur.copy(
                         language = local.language,
                         model = local.model,
                         courtName = cur.courtName.ifEmpty { local.courtName },
                         activeCaseId = cur.activeCaseId.ifEmpty { local.activeCaseId },
+                        geminiApiKey = local.geminiApiKey,
+                        knownAccounts = local.knownAccounts,
                     )
                 }
             }
@@ -310,13 +316,17 @@ class ZemeniViewModel(
         language: AppLanguage,
         model: ZemeniModelOption,
         courtName: String,
+        geminiApiKey: String = _uiState.value.geminiApiKey,
     ) {
         val cleanCourt = courtName.trim().take(120)
+        val cleanKey = geminiApiKey.trim().take(256)
+        voiceController.setCustomApiKey(cleanKey)
         _uiState.update {
             it.copy(
                 language = language,
                 model = model,
                 courtName = cleanCourt,
+                geminiApiKey = cleanKey,
                 snackbarMessage = ZemeniI18n.get(language).savedNotice,
             )
         }
@@ -324,6 +334,7 @@ class ZemeniViewModel(
             prefsRepo.setLanguage(language)
             prefsRepo.setModel(model)
             prefsRepo.setCourtName(cleanCourt)
+            prefsRepo.setGeminiApiKey(cleanKey)
             val res = firestoreRepo.upsertUserSettings(
                 userId = currentUserId,
                 courtName = cleanCourt,
@@ -559,6 +570,7 @@ class ZemeniViewModel(
                     historyMessages = historyBefore,
                     userPrompt = prompt,
                     bitmaps = bitmaps,
+                    customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(streamingChatText = partial) }
                 }
@@ -677,6 +689,7 @@ class ZemeniViewModel(
                     rawPleadings = snapshot.rawPleadingsInput,
                     existingSummary = snapshot.summaryDraft,
                     bitmaps = bitmaps,
+                    customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(summaryDraft = partial) }
                 }
@@ -757,6 +770,7 @@ class ZemeniViewModel(
                     draftType = snapshot.selectedDraftType,
                     summaryText = snapshot.summaryDraft,
                     recentMessages = recentMsgs,
+                    customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(draftEditorText = partial) }
                 }
@@ -823,6 +837,7 @@ class ZemeniViewModel(
                     draftType = snapshot.selectedDraftType,
                     currentDraft = snapshot.draftEditorText,
                     refinementInstruction = instruction,
+                    customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(draftEditorText = partial) }
                 }
@@ -893,6 +908,7 @@ class ZemeniViewModel(
                                     preferredModel = _uiState.value.model,
                                     fileName = doc.fileName,
                                     pageBitmaps = doc.pageBitmaps,
+                                    customApiKey = _uiState.value.geminiApiKey,
                                 )
                             } finally {
                                 doc.pageBitmaps.forEach { bmp ->
@@ -1038,6 +1054,7 @@ class ZemeniViewModel(
                     language = snapshot.language,
                     courtName = snapshot.courtName,
                     docsText = combinedInputs,
+                    customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(styleGuideText = partial) }
                 }
@@ -1281,7 +1298,8 @@ class ZemeniViewModel(
 
     fun speakWithCharon(text: String, sourceTitle: String) {
         val clean = text.trim()
-        val lang = _uiState.value.language
+        val state = _uiState.value
+        val lang = state.language
         if (clean.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = ZemeniI18n.get(lang).needInputWarning) }
             return
@@ -1290,6 +1308,7 @@ class ZemeniViewModel(
             text = clean,
             language = lang,
             sourceTitle = sourceTitle,
+            apiKey = state.geminiApiKey,
             expandSheet = true,
         )
     }

@@ -1,12 +1,15 @@
 package com.example
 
+import com.example.data.ai.GeminiRestClient
 import com.example.data.model.AppLanguage
 import com.example.data.model.StyleDoc
 import com.example.ui.i18n.ZemeniI18n
 import com.example.util.AmharicNormalizer
 import com.example.util.LegalSearchScope
+import com.example.voice.PreparedAudio
 import com.example.voice.parseSampleRateFromMime
 import com.example.voice.pcm16ToWavBytes
+import com.example.voice.prepareAudioForPlayback
 import com.example.voice.preparePlayableAudio
 import com.example.voice.splitZemenaiChunks
 import org.junit.Assert.assertArrayEquals
@@ -109,5 +112,44 @@ class ZemeniUnitTests {
         val (prepared, ext) = preparePlayableAudio(pcm, "audio/L16;rate=24000")
         assertEquals("wav", ext)
         assertEquals(48, prepared.size)
+    }
+
+    @Test
+    fun prepareAudioForPlayback_handlesRawPcmWavStrippingAndEncodedAudio() {
+        val rawPcm = byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        val pcmResult = prepareAudioForPlayback(rawPcm, "audio/L16;codec=pcm;rate=24000")
+        assertTrue(pcmResult is PreparedAudio.Pcm16)
+        pcmResult as PreparedAudio.Pcm16
+        assertEquals(24000, pcmResult.sampleRate)
+        assertArrayEquals(rawPcm, pcmResult.pcmBytes)
+
+        val wrappedWav = pcm16ToWavBytes(rawPcm, sampleRate = 22050, channels = 1)
+        val unwrappedResult = prepareAudioForPlayback(wrappedWav, "audio/wav")
+        assertTrue(unwrappedResult is PreparedAudio.Pcm16)
+        unwrappedResult as PreparedAudio.Pcm16
+        assertEquals(22050, unwrappedResult.sampleRate)
+        assertArrayEquals(rawPcm, unwrappedResult.pcmBytes)
+
+        val mp3Bytes = byteArrayOf(0x49, 0x44, 0x33)
+        val encodedResult = prepareAudioForPlayback(mp3Bytes, "audio/mpeg")
+        assertTrue(encodedResult is PreparedAudio.Encoded)
+        encodedResult as PreparedAudio.Encoded
+        assertEquals("mp3", encodedResult.extension)
+        assertArrayEquals(mp3Bytes, encodedResult.bytes)
+    }
+
+    @Test
+    fun geminiRestClient_mapsModelIdsAndNewStringsExist() {
+        val hydrogenCandidates = GeminiRestClient.buildRestCandidateModels("gemini-4-hydrogen")
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite"), hydrogenCandidates)
+
+        val am = ZemeniI18n.get(AppLanguage.AMHARIC)
+        val en = ZemeniI18n.get(AppLanguage.ENGLISH)
+        assertTrue(am.switchAccountButton.isNotBlank())
+        assertTrue(am.geminiApiKeyLabel.isNotBlank())
+        assertTrue(am.voiceEnterApiKeyBtn.isNotBlank())
+        assertTrue(en.switchAccountButton.isNotBlank())
+        assertTrue(en.geminiApiKeyLabel.isNotBlank())
+        assertTrue(en.voiceEnterApiKeyBtn.isNotBlank())
     }
 }

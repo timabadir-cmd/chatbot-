@@ -84,6 +84,7 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppLanguage
 import com.example.data.model.LegalCase
+import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.CasesPanelContent
 import com.example.ui.components.DeleteCaseDialog
@@ -125,6 +126,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ZemeniWorkspaceScreen(
     viewModel: ZemeniViewModel,
+    onSignedOut: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -666,19 +668,45 @@ fun ZemeniWorkspaceScreen(
 
     if (showSettingsDialog) {
         val credentialManager = remember(context) { CredentialManager.create(context) }
+        var isSwitchingAccount by remember { mutableStateOf(false) }
+        var switchAccountError by remember { mutableStateOf<String?>(null) }
         SettingsDialog(
             strings = strings,
             currentLanguage = uiState.language,
             currentModel = uiState.model,
             currentCourtName = uiState.courtName,
+            currentGeminiApiKey = uiState.geminiApiKey,
             userEmail = Firebase.auth.currentUser?.email,
+            knownAccounts = uiState.knownAccounts,
+            isSwitchingAccount = isSwitchingAccount,
+            switchAccountError = switchAccountError,
             onDismiss = { showSettingsDialog = false },
-            onSave = { lang, model, court ->
+            onSave = { lang, model, court, apiKey ->
                 showSettingsDialog = false
-                viewModel.updateSettings(lang, model, court)
+                viewModel.updateSettings(lang, model, court, apiKey)
+            },
+            onSwitchAccount = {
+                switchAccountError = null
+                isSwitchingAccount = true
+                onGoogleSignInClicked(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = {
+                        isSwitchingAccount = false
+                        showSettingsDialog = false
+                    },
+                    onAuthError = { msg ->
+                        isSwitchingAccount = false
+                        switchAccountError = msg
+                    },
+                    scope = scope,
+                    onAuthCancelled = { isSwitchingAccount = false },
+                    forceAccountPicker = true,
+                )
             },
             onSignOut = {
                 showSettingsDialog = false
+                onSignedOut()
                 signOutUser(credentialManager, scope)
             },
         )
@@ -725,6 +753,10 @@ fun ZemeniWorkspaceScreen(
             onNext = viewModel::nextVoiceChunk,
             onStop = viewModel::stopVoice,
             onJumpToChunk = viewModel::jumpToVoiceChunk,
+            onOpenApiKeySettings = {
+                viewModel.collapseVoiceReaderSheet()
+                showSettingsDialog = true
+            },
         )
     }
 }

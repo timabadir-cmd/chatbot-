@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -44,6 +45,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -147,9 +149,10 @@ fun ZemenaiVoiceMiniBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val activeVoiceLabel = if (voiceState.usingDeviceTts) "TTS" else voiceState.voiceName
                 Text(
                     text = buildString {
-                        append("${voiceState.voiceName} • $statusText")
+                        append("$activeVoiceLabel • $statusText")
                         if (chunkBadge.isNotEmpty()) append(" • $chunkBadge")
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -251,6 +254,7 @@ fun ZemenaiVoiceReaderSheet(
     onNext: () -> Unit,
     onStop: () -> Unit,
     onJumpToChunk: (Int) -> Unit,
+    onOpenApiKeySettings: () -> Unit = {},
 ) {
     val queue = voiceState.queue
     val listState = rememberLazyListState()
@@ -427,6 +431,46 @@ fun ZemenaiVoiceReaderSheet(
                 )
             }
 
+            // Fallback notice banner when cloud Charon falls back to Android TextToSpeech
+            if (!voiceState.fallbackNotice.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ZemeniGoldSoft,
+                    border = BorderStroke(1.dp, ZemeniGoldBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("voice_fallback_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = voiceState.fallbackNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZemeniGoldLight,
+                        )
+                        TextButton(
+                            onClick = onOpenApiKeySettings,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("voice_open_api_key_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = strings.voiceEnterApiKeyBtn,
+                                tint = ZemeniCyanLight,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = strings.voiceEnterApiKeyBtn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZemeniCyanLight,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Error notice banner if TTS failed
             if (voiceState.status == ZemenaiVoiceStatus.ERROR && !voiceState.errorMessage.isNullOrBlank()) {
                 Surface(
@@ -435,12 +479,35 @@ fun ZemenaiVoiceReaderSheet(
                     border = BorderStroke(1.dp, ZemeniDanger),
                     modifier = Modifier.fillMaxWidth().testTag("voice_error_banner"),
                 ) {
-                    Text(
-                        text = voiceState.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ZemeniTextMain,
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = voiceState.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZemeniTextMain,
+                        )
+                        TextButton(
+                            onClick = onOpenApiKeySettings,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("voice_error_open_api_key_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = strings.voiceEnterApiKeyBtn,
+                                tint = ZemeniGoldLight,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = strings.voiceEnterApiKeyBtn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZemeniGoldLight,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
             }
 

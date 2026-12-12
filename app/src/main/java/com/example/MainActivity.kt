@@ -68,6 +68,7 @@ fun ZemeniAppRoot() {
     }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var allowAutoSignIn by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
@@ -76,15 +77,24 @@ fun ZemeniAppRoot() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    LaunchedEffect(currentUser?.uid) {
+        val u = currentUser
+        if (u != null) {
+            prefsRepo.recordSignedInAccount(u.uid, u.email, u.displayName)
+        }
+    }
+
     val user = currentUser
     if (user == null) {
         AuthScreen(
             selectedLanguage = preAuthLanguage,
+            allowAutoSignIn = allowAutoSignIn,
             onSelectLanguage = { lang ->
                 preAuthLanguage = lang
                 scope.launch { prefsRepo.setLanguage(lang) }
             },
             onAuthSuccess = {
+                allowAutoSignIn = true
                 currentUser = Firebase.auth.currentUser
             },
         )
@@ -110,7 +120,10 @@ fun ZemeniAppRoot() {
                     }
                 }
             )
-            ZemeniWorkspaceScreen(viewModel = viewModel)
+            ZemeniWorkspaceScreen(
+                viewModel = viewModel,
+                onSignedOut = { allowAutoSignIn = false },
+            )
         }
     }
 }

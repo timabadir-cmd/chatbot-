@@ -24,12 +24,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -51,12 +57,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.data.model.AppLanguage
 import com.example.data.model.LegalCase
 import com.example.data.model.ZemeniModelOption
+import com.example.data.preferences.KnownGoogleAccount
 import com.example.ui.i18n.ZemeniStrings
 import com.example.ui.screens.zemeniFieldColors
 import com.example.ui.theme.ZemeniBgCard
@@ -331,14 +340,21 @@ fun SettingsDialog(
     currentLanguage: AppLanguage,
     currentModel: ZemeniModelOption,
     currentCourtName: String,
+    currentGeminiApiKey: String,
     userEmail: String?,
+    knownAccounts: List<KnownGoogleAccount>,
+    isSwitchingAccount: Boolean = false,
+    switchAccountError: String? = null,
     onDismiss: () -> Unit,
-    onSave: (AppLanguage, ZemeniModelOption, String) -> Unit,
+    onSave: (AppLanguage, ZemeniModelOption, String, String) -> Unit,
+    onSwitchAccount: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     var selectedLang by remember(currentLanguage) { mutableStateOf(currentLanguage) }
     var selectedModel by remember(currentModel) { mutableStateOf(currentModel) }
     var courtName by remember(currentCourtName) { mutableStateOf(currentCourtName) }
+    var geminiApiKey by remember(currentGeminiApiKey) { mutableStateOf(currentGeminiApiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -436,43 +452,189 @@ fun SettingsDialog(
                     modifier = Modifier.fillMaxWidth().testTag("settings_court_input"),
                 )
 
-                // Account & Sign Out
-                if (!userEmail.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = ZemeniBgCard,
-                        border = BorderStroke(1.dp, ZemeniBorder),
+                // Optional End-User Gemini API Key
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = geminiApiKey,
+                        onValueChange = { geminiApiKey = it },
+                        label = { Text(strings.geminiApiKeyLabel) },
+                        placeholder = { Text(strings.geminiApiKeyHint) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = strings.geminiApiKeyLabel,
+                                tint = ZemeniGoldLight,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (geminiApiKey.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { geminiApiKey = "" },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Clear,
+                                            contentDescription = strings.clearApiKeyButton,
+                                            tint = ZemeniTextMuted,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showApiKey = !showApiKey },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = strings.geminiApiKeyLabel,
+                                        tint = ZemeniCyanLight,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        },
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = zemeniFieldColors(),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_api_key_input"),
+                    )
+                    Text(
+                        text = strings.geminiApiKeyHelp,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZemeniTextMuted,
+                    )
+                }
+
+                // Multiple Google Accounts & Sign Out
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZemeniBgCard,
+                    border = BorderStroke(1.dp, ZemeniBorder),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        if (!userEmail.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.accountLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZemeniTextMuted,
+                                    )
+                                    Text(
+                                        text = userEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ZemeniTextMain,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onSignOut,
+                                    modifier = Modifier.testTag("sign_out_btn"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                                        contentDescription = strings.signOutButton,
+                                        tint = ZemeniDanger,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.signOutButton, color = ZemeniDanger)
+                                }
+                            }
+                        }
+
+                        if (knownAccounts.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = strings.accountLabel,
+                                    text = strings.recentAccountsLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ZemeniTextMuted,
                                 )
-                                Text(
-                                    text = userEmail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ZemeniTextMain,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                knownAccounts.forEach { acc ->
+                                    val isCurrent = !userEmail.isNullOrBlank() &&
+                                        acc.email.equals(userEmail, ignoreCase = true)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (acc.displayName.isNotBlank()) {
+                                                "${acc.displayName} (${acc.email})"
+                                            } else {
+                                                acc.email
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCurrent) ZemeniGoldLight else ZemeniTextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isCurrent) {
+                                            Text(
+                                                text = strings.activeAccountBadge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ZemeniCyanLight,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            TextButton(onClick = onSignOut) {
+                        }
+
+                        OutlinedButton(
+                            onClick = onSwitchAccount,
+                            enabled = !isSwitchingAccount,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .testTag("switch_google_account_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ZemeniCyanBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = ZemeniCyanSoft,
+                                contentColor = ZemeniCyanLight,
+                            ),
+                        ) {
+                            if (isSwitchingAccount) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = ZemeniCyanLight,
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = strings.signOutButton,
-                                    tint = ZemeniDanger,
+                                    imageVector = Icons.Filled.ManageAccounts,
+                                    contentDescription = strings.switchAccountButton,
                                     modifier = Modifier.size(16.dp),
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(strings.signOutButton, color = ZemeniDanger)
                             }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.switchAccountButton,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        if (!switchAccountError.isNullOrBlank()) {
+                            Text(
+                                text = switchAccountError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ZemeniDanger,
+                            )
                         }
                     }
                 }
@@ -486,7 +648,7 @@ fun SettingsDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = { onSave(selectedLang, selectedModel, courtName) },
+                        onClick = { onSave(selectedLang, selectedModel, courtName, geminiApiKey) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ZemeniGold,
                             contentColor = ZemeniOnGold,
