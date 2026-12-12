@@ -9,13 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -97,6 +93,8 @@ import com.example.ui.components.SettingsDialog
 import com.example.ui.components.WordLikeDocxSheetDialog
 import com.example.ui.components.ZemeniAmbientBackground
 import com.example.ui.components.ZemeniPrismBadge
+import com.example.ui.components.ZemenaiVoiceMiniBar
+import com.example.ui.components.ZemenaiVoiceReaderSheet
 import com.example.ui.i18n.ZemeniI18n
 import com.example.ui.i18n.ZemeniStrings
 import com.example.ui.theme.ZemeniBgElevated
@@ -122,7 +120,6 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +129,7 @@ fun ZemeniWorkspaceScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val casesLoad by viewModel.casesState.collectAsStateWithLifecycle()
     val messagesLoad by viewModel.messagesState.collectAsStateWithLifecycle()
     val styleDocsLoad by viewModel.styleDocsState.collectAsStateWithLifecycle()
@@ -165,60 +163,14 @@ fun ZemeniWorkspaceScreen(
         }
     }
 
-    // TextToSpeech helper
-    var ttsReady by remember { mutableStateOf(false) }
-    var isSpeaking by remember { mutableStateOf(false) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val tts = remember(context) {
-        TextToSpeech(context) { status ->
-            ttsReady = (status == TextToSpeech.SUCCESS)
-        }.apply {
-            setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    mainHandler.post { isSpeaking = true }
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    mainHandler.post { isSpeaking = false }
-                }
-
-                @Suppress("OVERRIDE_DEPRECATION")
-                override fun onError(utteranceId: String?) {
-                    mainHandler.post { isSpeaking = false }
-                }
-
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    mainHandler.post { isSpeaking = false }
-                }
-
-                override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                    mainHandler.post { isSpeaking = false }
-                }
-            })
+    // Charon Gemini TTS Voice Reader toggle
+    val isSpeaking = voiceState.isActiveAudio
+    fun toggleSpeak(text: String, sourceTitle: String) {
+        if (voiceState.isActiveAudio) {
+            viewModel.stopVoice()
+        } else {
+            viewModel.speakWithCharon(text, sourceTitle)
         }
-    }
-    DisposableEffect(tts) {
-        onDispose {
-            tts.setOnUtteranceProgressListener(null)
-            tts.stop()
-            tts.shutdown()
-        }
-    }
-
-    fun toggleSpeak(text: String) {
-        if (!ttsReady) {
-            viewModel.showNotice(strings.ttsUnavailableNotice)
-            return
-        }
-        if (isSpeaking) {
-            tts.stop()
-            isSpeaking = false
-            return
-        }
-        val locale = Locale.forLanguageTag(uiState.language.speechLocaleTag)
-        tts.language = locale
-        isSpeaking = true
-        tts.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, "zemeni_tts")
     }
 
     // SpeechRecognizer helper
@@ -509,7 +461,9 @@ fun ZemeniWorkspaceScreen(
                                         onQuickPrompt = { prompt ->
                                             viewModel.sendChatMessage(context, overridePrompt = prompt)
                                         },
-                                        onSpeakText = ::toggleSpeak,
+                                        onSpeakText = { text ->
+                                            toggleSpeak(text, strings.voiceChatSourceTitle)
+                                        },
                                         onSendToSummary = viewModel::sendTextToSummary,
                                         onSendToDraft = viewModel::sendTextToDraft,
                                         onCopyText = ::copyToClipboard,
@@ -549,7 +503,9 @@ fun ZemeniWorkspaceScreen(
                                         onRefineInputChange = viewModel::onRefineInputChange,
                                         onRefineDraft = viewModel::refineDraftWithAi,
                                         onGenerateDraft = viewModel::generateDraftWithAi,
-                                        onSpeakDraft = { toggleSpeak(uiState.draftEditorText) },
+                                        onSpeakDraft = {
+                                            toggleSpeak(uiState.draftEditorText, strings.voiceDraftSourceTitle)
+                                        },
                                         onCopyDraft = { copyToClipboard(uiState.draftEditorText) },
                                         onExportTxt = {
                                             pendingExportContent = viewModel.buildDraftTxtExport()
@@ -623,6 +579,19 @@ fun ZemeniWorkspaceScreen(
                                         onSaveStyleGuide = viewModel::saveStyleGuide,
                                     )
                                 }
+                            }
+
+                            if (voiceState.isPanelVisible && !voiceState.isSheetExpanded) {
+                                ZemenaiVoiceMiniBar(
+                                    strings = strings,
+                                    voiceState = voiceState,
+                                    onExpand = viewModel::openVoiceReaderSheet,
+                                    onPause = viewModel::pauseVoice,
+                                    onResume = viewModel::resumeVoice,
+                                    onPrev = viewModel::prevVoiceChunk,
+                                    onNext = viewModel::nextVoiceChunk,
+                                    onStop = viewModel::dismissVoiceReader,
+                                )
                             }
                         }
                     }
@@ -740,6 +709,22 @@ fun ZemeniWorkspaceScreen(
             content = content,
             closeLabel = strings.wordSheetCloseBtn,
             onDismiss = { wordSheetDoc = null },
+        )
+    }
+
+    if (voiceState.isPanelVisible && voiceState.isSheetExpanded) {
+        ZemenaiVoiceReaderSheet(
+            strings = strings,
+            voiceState = voiceState,
+            onDismissCollapse = viewModel::collapseVoiceReaderSheet,
+            onCloseAndStop = viewModel::dismissVoiceReader,
+            onReplayFromStart = { viewModel.jumpToVoiceChunk(0) },
+            onPause = viewModel::pauseVoice,
+            onResume = viewModel::resumeVoice,
+            onPrev = viewModel::prevVoiceChunk,
+            onNext = viewModel::nextVoiceChunk,
+            onStop = viewModel::stopVoice,
+            onJumpToChunk = viewModel::jumpToVoiceChunk,
         )
     }
 }

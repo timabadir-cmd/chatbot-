@@ -21,6 +21,8 @@ import com.example.ui.i18n.ZemeniI18n
 import com.example.util.DocumentImportHelper
 import com.example.util.ExtractedDocumentInput
 import com.example.util.LockedPdfPayload
+import com.example.voice.ZemenaiVoiceController
+import com.example.voice.ZemenaiVoiceState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -95,7 +97,14 @@ class ZemeniViewModel(
     private val aiRepo: AiLegalRepository,
     private val prefsRepo: UserPreferencesRepository,
     private val currentUserId: String,
+    appContext: Context,
 ) : ViewModel() {
+
+    private val voiceController = ZemenaiVoiceController(
+        appContext = appContext.applicationContext,
+        scope = viewModelScope,
+    )
+    val voiceState: StateFlow<ZemenaiVoiceState> = voiceController.state
 
     private val _uiState = MutableStateFlow(ZemeniUiState())
     val uiState: StateFlow<ZemeniUiState> = _uiState.asStateFlow()
@@ -1268,6 +1277,44 @@ class ZemeniViewModel(
             gradeBadge = gradeText,
             bodyText = body,
         )
+    }
+
+    fun speakWithCharon(text: String, sourceTitle: String) {
+        val clean = text.trim()
+        val lang = _uiState.value.language
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = ZemeniI18n.get(lang).needInputWarning) }
+            return
+        }
+        voiceController.speak(
+            text = clean,
+            language = lang,
+            sourceTitle = sourceTitle,
+            expandSheet = true,
+        )
+    }
+
+    fun pauseVoice() = voiceController.pause()
+
+    fun resumeVoice() = voiceController.resume(_uiState.value.language)
+
+    fun prevVoiceChunk() = voiceController.prev(_uiState.value.language)
+
+    fun nextVoiceChunk() = voiceController.next(_uiState.value.language)
+
+    fun jumpToVoiceChunk(index: Int) = voiceController.jumpTo(index, _uiState.value.language)
+
+    fun stopVoice() = voiceController.stop()
+
+    fun openVoiceReaderSheet() = voiceController.openReaderSheet()
+
+    fun collapseVoiceReaderSheet() = voiceController.collapseReaderSheet()
+
+    fun dismissVoiceReader() = voiceController.dismissCompletely()
+
+    override fun onCleared() {
+        voiceController.release()
+        super.onCleared()
     }
 
     private companion object {

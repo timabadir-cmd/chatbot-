@@ -105,6 +105,7 @@ fun ZemeniAppRoot() {
                             aiRepo = AiLegalRepository(),
                             prefsRepo = UserPreferencesRepository(app.applicationContext),
                             currentUserId = uid,
+                            appContext = app.applicationContext,
                         )
                     }
                 }
