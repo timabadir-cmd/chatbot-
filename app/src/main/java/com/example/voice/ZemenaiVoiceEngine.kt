@@ -50,10 +50,12 @@ private const val TTS_REQUEST_TIMEOUT_MS = 28_000L
 private const val AUDIO_CACHE_LIMIT = 12
 
 private val FIREBASE_TTS_MODELS = listOf(
-    "gemini-3.1-flash-tts-preview",
+    "gemini-3.8-flash-tts",
     "gemini-2.5-flash-preview-tts",
+    "gemini-3.1-flash-tts-preview",
 )
 private val REST_TTS_MODELS = listOf(
+    "gemini-3.8-flash-tts",
     "gemini-2.5-flash-preview-tts",
     "gemini-3.1-flash-tts-preview",
 )
@@ -269,6 +271,7 @@ class ZemenaiVoiceController(
     private val sessionCounter = AtomicInteger(0)
     private val isPausedFlow = MutableStateFlow(false)
     private var playbackJob: Job? = null
+    private var prefetchJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var audioTrack: AudioTrack? = null
     private var lastLanguage: AppLanguage = AppLanguage.AMHARIC
@@ -486,6 +489,8 @@ class ZemenaiVoiceController(
     fun stop() {
         sessionCounter.incrementAndGet()
         isPausedFlow.value = false
+        prefetchJob?.cancel()
+        prefetchJob = null
         playbackJob?.cancel()
         playbackJob = null
         stopDeviceTtsUtterance()
@@ -511,6 +516,8 @@ class ZemenaiVoiceController(
     fun release() {
         sessionCounter.incrementAndGet()
         isPausedFlow.value = false
+        prefetchJob?.cancel()
+        prefetchJob = null
         playbackJob?.cancel()
         playbackJob = null
         stopDeviceTtsUtterance()
@@ -533,6 +540,8 @@ class ZemenaiVoiceController(
     private fun startQueueFrom(startIndex: Int, language: AppLanguage) {
         val token = sessionCounter.incrementAndGet()
         isPausedFlow.value = false
+        prefetchJob?.cancel()
+        prefetchJob = null
         playbackJob?.cancel()
         stopDeviceTtsUtterance()
 
@@ -574,6 +583,7 @@ class ZemenaiVoiceController(
                         _state.update { cur ->
                             cur.copy(usingDeviceTts = false, fallbackNotice = null)
                         }
+                        prefetchNextChunk(chunks, index + 1, language, token)
                         playPreparedAudio(cloudAudio, token, index)
                     } else {
                         val cloudErr = cloudResult.exceptionOrNull()
@@ -634,6 +644,25 @@ class ZemenaiVoiceController(
         }
     }
 
+    private fun prefetchNextChunk(
+        chunks: List<String>,
+        nextIndex: Int,
+        language: AppLanguage,
+        token: Int,
+    ) {
+        if (nextIndex !in chunks.indices) return
+        prefetchJob?.cancel()
+        val nextText = chunks[nextIndex]
+        prefetchJob = scope.launch {
+            if (sessionCounter.get() != token) return@launch
+            runCatching {
+                fetchOrCachedCloudAudio(nextText, language)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+        }
+    }
+
     private suspend fun fetchOrCachedCloudAudio(
         chunkText: String,
         language: AppLanguage,
@@ -645,17 +674,10 @@ class ZemenaiVoiceController(
             audioCache[cacheKey]?.let { return it }
         }
 
-        val prompt = """
-            Read the following ${language.aiLanguageName} text clearly, calmly, and naturally.
-            Do not add, remove, summarize, or translate anything:
-
-            $chunkText
-        """.trimIndent()
-
         val (rawBytes, mimeType) = if (activeKey.isNotBlank()) {
-            fetchViaRestApiKey(activeKey, prompt)
+            fetchViaRestApiKey(activeKey, chunkText)
         } else {
-            fetchViaFirebaseAi(prompt)
+            fetchViaFirebaseAi(chunkText)
         }
 
         val prepared = prepareAudioForPlayback(rawBytes, mimeType)

@@ -347,6 +347,15 @@ class ZemeniViewModel(
         }
     }
 
+    fun updateGeminiApiKey(apiKey: String) {
+        val cleanKey = apiKey.trim().take(256)
+        voiceController.setCustomApiKey(cleanKey)
+        _uiState.update { it.copy(geminiApiKey = cleanKey) }
+        viewModelScope.launch {
+            prefsRepo.setGeminiApiKey(cleanKey)
+        }
+    }
+
     fun onChatInputChange(text: String) {
         _uiState.update { it.copy(chatInput = text) }
     }

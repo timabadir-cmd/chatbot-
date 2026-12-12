@@ -744,6 +744,8 @@ fun ZemeniWorkspaceScreen(
         ZemenaiVoiceReaderSheet(
             strings = strings,
             voiceState = voiceState,
+            geminiApiKey = uiState.geminiApiKey,
+            onGeminiApiKeyChange = viewModel::updateGeminiApiKey,
             onDismissCollapse = viewModel::collapseVoiceReaderSheet,
             onCloseAndStop = viewModel::dismissVoiceReader,
             onReplayFromStart = { viewModel.jumpToVoiceChunk(0) },

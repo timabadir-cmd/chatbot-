@@ -65,10 +65,12 @@ object GeminiRestClient {
             put(
                 "contents",
                 JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", prompt)),
-                    )
+                    JSONObject()
+                        .put("role", "user")
+                        .put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", prompt)),
+                        )
                 )
             )
             put(
@@ -107,9 +109,13 @@ object GeminiRestClient {
             val parts = content.optJSONArray("parts") ?: continue
             for (j in 0 until parts.length()) {
                 val part = parts.optJSONObject(j) ?: continue
-                val inlineData = part.optJSONObject("inlineData") ?: continue
+                val inlineData = part.optJSONObject("inlineData")
+                    ?: part.optJSONObject("inline_data")
+                    ?: continue
                 val dataB64 = inlineData.optString("data", "")
-                val mimeType = inlineData.optString("mimeType", "audio/L16;rate=24000")
+                val mimeType = inlineData.optString("mimeType", "").ifBlank {
+                    inlineData.optString("mime_type", "audio/L16;rate=24000")
+                }
                 if (dataB64.isNotBlank()) {
                     val bytes = Base64.decode(dataB64, Base64.DEFAULT)
                     if (bytes.isNotEmpty()) {

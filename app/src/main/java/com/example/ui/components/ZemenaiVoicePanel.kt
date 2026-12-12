@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.GraphicEq
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,21 +46,29 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.i18n.ZemeniStrings
+import com.example.ui.screens.zemeniFieldColors
 import com.example.ui.theme.ZemeniBgCard
 import com.example.ui.theme.ZemeniBgElevated
 import com.example.ui.theme.ZemeniBgSurface
@@ -245,6 +256,8 @@ fun ZemenaiVoiceMiniBar(
 fun ZemenaiVoiceReaderSheet(
     strings: ZemeniStrings,
     voiceState: ZemenaiVoiceState,
+    geminiApiKey: String = "",
+    onGeminiApiKeyChange: (String) -> Unit = {},
     onDismissCollapse: () -> Unit,
     onCloseAndStop: () -> Unit,
     onReplayFromStart: () -> Unit,
@@ -258,6 +271,7 @@ fun ZemenaiVoiceReaderSheet(
 ) {
     val queue = voiceState.queue
     val listState = rememberLazyListState()
+    var showApiKey by remember { mutableStateOf(false) }
     val statusText = localizedVoiceStatus(strings, voiceState.status)
     val activeIdx = queue.currentIndex
     val progressLabel = String.format(
@@ -354,6 +368,54 @@ fun ZemenaiVoiceReaderSheet(
                     )
                 }
             }
+
+            // Inline optional Gemini API Key input (persisted locally in DataStore)
+            OutlinedTextField(
+                value = geminiApiKey,
+                onValueChange = onGeminiApiKeyChange,
+                label = { Text(strings.geminiApiKeyLabel) },
+                placeholder = { Text(strings.geminiApiKeyHint) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Key,
+                        contentDescription = strings.geminiApiKeyLabel,
+                        tint = ZemeniGoldLight,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (geminiApiKey.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onGeminiApiKeyChange("") },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Clear,
+                                    contentDescription = strings.clearApiKeyButton,
+                                    tint = ZemeniTextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { showApiKey = !showApiKey },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = strings.geminiApiKeyLabel,
+                                tint = ZemeniCyanLight,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                colors = zemeniFieldColors(),
+                modifier = Modifier.fillMaxWidth().testTag("voice_api_key_input"),
+            )
 
             // Transport controls row
             FlowRow(
