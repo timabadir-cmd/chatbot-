@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.graphics.scale
 import com.example.data.model.AppLanguage
+import com.example.data.model.CaseJudicialMeta
 import com.example.data.model.ChatMessage
 import com.example.data.model.DraftGrade
 import com.example.data.model.DraftType
@@ -29,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -36,8 +38,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AiLegalRepo"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 45_000L
+private const val FALLBACK_TIMEOUT_MS = 55_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -68,6 +70,7 @@ class AiLegalRepository {
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
+            maxOutputTokens = 16384
             thinkingConfig = thinkingConfig {
                 thinkingLevel = thinkingLevelFor(modelName)
             }
@@ -99,22 +102,64 @@ class AiLegalRepository {
             buildModel(ZemeniModelOption.FLASH_LITE.modelId, systemInstructionText)
         }
 
+        suspend fun executeWithBackoff(model: GenerativeModel, timeoutMs: Long): T {
+            var attempt = 0
+            var lastErr: Exception? = null
+            while (attempt < 3) {
+                try {
+                    return withTimeout(timeoutMs) { block(model) }
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    lastErr = e
+                    attempt++
+                    if (attempt >= 3) throw e
+                    delay(1100L * (1 shl (attempt - 1)))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!isTransientAiFailure(e)) throw e
+                    lastErr = e
+                    attempt++
+                    if (attempt >= 3) throw e
+                    Log.w(TAG, "Transient AI error on attempt $attempt; backing off", e)
+                    delay(1100L * (1 shl (attempt - 1)))
+                }
+            }
+            throw lastErr ?: IllegalStateException("AI request failed.")
+        }
+
         if (primaryName == ZemeniModelOption.FLASH_LITE.modelId) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+            return executeWithBackoff(fallbackModel, FALLBACK_TIMEOUT_MS)
         }
 
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return executeWithBackoff(primaryModel, PRIMARY_TIMEOUT_MS)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model $primaryName timed out; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model $primaryName timed out after retries; failing over to flash-lite", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model $primaryName hit transient error; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model $primaryName failed after retries; failing over to flash-lite", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return executeWithBackoff(fallbackModel, FALLBACK_TIMEOUT_MS)
+    }
+
+    suspend fun testAiConnection(
+        preferredModel: ZemeniModelOption,
+        customApiKey: String,
+    ): Long {
+        val started = System.currentTimeMillis()
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            GeminiRestClient.testConnection(cleanKey, preferredModel.modelId)
+        } else {
+            runWithFallback(preferredModel, "") { model ->
+                model.generateContent("Reply with OK.")
+            }
+        }
+        return (System.currentTimeMillis() - started).coerceAtLeast(1L)
     }
 
     private fun buildStyleExemplarsSection(
@@ -402,6 +447,183 @@ class AiLegalRepository {
 
             Recent Consultation Notes:
             ${chatContext.ifBlank { "(none)" }}
+        """.trimIndent()
+
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
+        return runWithFallback(preferredModel, systemPrompt) { model ->
+            val accumulated = StringBuilder()
+            model.generateContentStream(promptText).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onChunk(accumulated.toString())
+                }
+            }
+            accumulated.toString()
+        }
+    }
+
+    suspend fun step1DeepCaseExtraction(
+        preferredModel: ZemeniModelOption,
+        language: AppLanguage,
+        courtName: String,
+        activeCase: LegalCase?,
+        meta: CaseJudicialMeta,
+        styleGuide: String,
+        plaintiffText: String,
+        defendantText: String,
+        plaintiffBitmaps: List<Bitmap>,
+        defendantBitmaps: List<Bitmap>,
+        existingSummary: String,
+        customApiKey: String = "",
+        onChunk: (String) -> Unit,
+    ): String {
+        val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
+        val judgesFormatted = meta.judges.filter { it.isNotBlank() }.ifEmpty { listOf(JudicialTemplates.DEFAULT_JUDGE) }.joinToString("፣ ")
+        val promptText = """
+            STEP 1 OF 2 — DEEP CASE EXTRACTION & ISSUE FRAMING (ጥልቅ የመዝገብ ንባብ እና የጭብጥ ቀረጻ)
+            Case Type / Template: ${meta.templateType.amharicLabel} (${meta.templateType.englishLabel})
+            Docket / File No (የመ/ቁ): ${meta.fileNumber.ifBlank { activeCase?.title.orEmpty() }}
+            Date (ቀን): ${meta.ethiopianDate.ifBlank { "[ከመዝገቡ]" }}
+            Judge(s) (ዳኛ/ዳኞች): $judgesFormatted
+            Judge's Preliminary Direction / Notes (የዳኛው የግል የዳኝነት አቋም):
+            ${meta.judgeDirection.ifBlank { "(none specified)" }}
+
+            INSTRUCTIONS FOR STEP 1:
+            1. Carefully read EVERY page of the uploaded Plaintiff/Appellant Claim photos and Defendant/Respondent Defense photos, plus any pasted text below.
+            2. Extract the complete factual chronology, exact Ethiopian/Gregorian dates, contract/receipt/reference numbers, full names of parties & advocates, exact monetary amounts, and relief sought.
+            3. List EVERY piece of documentary and testimonial evidence relied upon by each party.
+            4. Identify all procedural/preliminary objections (e.g., Civil Procedure Code Art. 244, jurisdiction, limitation, res judicata) and substantive defenses.
+            5. Frame clear, numbered legal and factual issues (የተያዙ ጭብጦች) ready for Step 2 judicial determination.
+
+            Existing Notes / Prior Summary:
+            ${existingSummary.take(4000).ifBlank { "(none)" }}
+
+            Plaintiff / Appellant Pasted Text:
+            ${plaintiffText.take(12000).ifBlank { "(see uploaded Plaintiff Claim photos)" }}
+
+            Defendant / Respondent Pasted Text:
+            ${defendantText.take(12000).ifBlank { "(see uploaded Defendant Defense photos)" }}
+
+            Respond in ${language.aiLanguageName} with clear structured headings.
+        """.trimIndent()
+
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val parts = GeminiRestClient.buildLabeledPleadingsPartArray(
+                plaintiffHeader = "=== (A) የከሳሽ / ይግባኝ ባይ ክስ ፎቶዎች (PLAINTIFF / APPELLANT CLAIM PHOTOS) ===",
+                plaintiffBitmaps = plaintiffBitmaps,
+                defendantHeader = "=== (B) የተከሳሽ / መልስ ሰጪ መልስ ፎቶዎች (DEFENDANT / RESPONDENT DEFENSE PHOTOS) ===",
+                defendantBitmaps = defendantBitmaps,
+                promptText = promptText,
+            )
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", parts)
+            )
+            return GeminiRestClient.streamGenerateContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+                onChunk = onChunk,
+            )
+        }
+
+        val promptContent = content {
+            if (plaintiffBitmaps.isNotEmpty()) {
+                text("=== (A) የከሳሽ / ይግባኝ ባይ ክስ ፎቶዎች (PLAINTIFF CLAIM PHOTOS) ===")
+                plaintiffBitmaps.forEachIndexed { idx, bmp ->
+                    text("[Plaintiff Page ${idx + 1}]")
+                    image(bmp)
+                }
+            }
+            if (defendantBitmaps.isNotEmpty()) {
+                text("=== (B) የተከሳሽ / መልስ ሰጪ መልስ ፎቶዎች (DEFENDANT DEFENSE PHOTOS) ===")
+                defendantBitmaps.forEachIndexed { idx, bmp ->
+                    text("[Defendant Page ${idx + 1}]")
+                    image(bmp)
+                }
+            }
+            text(promptText)
+        }
+
+        return runWithFallback(preferredModel, systemPrompt) { model ->
+            val accumulated = StringBuilder()
+            model.generateContentStream(promptContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onChunk(accumulated.toString())
+                }
+            }
+            accumulated.toString()
+        }
+    }
+
+    suspend fun step2DeepJudgmentDrafting(
+        preferredModel: ZemeniModelOption,
+        language: AppLanguage,
+        courtName: String,
+        activeCase: LegalCase?,
+        meta: CaseJudicialMeta,
+        styleGuide: String,
+        styleRefs: List<StyleDoc>,
+        excellentCases: List<LegalCase>,
+        step1Extraction: String,
+        recentMessages: List<ChatMessage>,
+        customApiKey: String = "",
+        onChunk: (String) -> Unit,
+    ): String {
+        val systemPrompt = buildSystemInstruction(
+            language = language,
+            courtName = courtName,
+            activeCase = activeCase,
+            styleGuide = styleGuide,
+            styleRefs = styleRefs,
+            excellentCases = excellentCases,
+        )
+        val templateDirective = JudicialTemplates.buildTemplateBlueprint(
+            meta = meta,
+            activeCase = activeCase,
+            courtName = courtName,
+            language = language,
+        )
+        val chatContext = recentMessages.takeLast(6).joinToString("\n") {
+            "${it.role}: ${it.text.take(800)}"
+        }
+
+        val promptText = """
+            STEP 2 OF 2 — DEEP LEGAL ANALYSIS & FULL JUDICIAL DRAFTING (ጥልቅ የሕግ ምርመራ እና ሙሉ የፍርድ/ብይን ረቂቅ)
+
+            $templateDirective
+
+            JUDGE'S PRELIMINARY DIRECTION / REASONING (የዳኛው የግል የዳኝነት አቋም - MUST BE RESPECTED AND DEVELOPED WITH RIGOR):
+            ${meta.judgeDirection.ifBlank { "(none specified — evaluate impartially based strictly on record facts, evidence, and Ethiopian law)" }}
+
+            STEP 1 DEEP RECORD EXTRACTION & FRAMED ISSUES:
+            ${step1Extraction.take(20000)}
+
+            ADDITIONAL DISCUSSION NOTES:
+            ${chatContext.ifBlank { "(none)" }}
+
+            Produce the complete, formal, un-abbreviated judicial decision/ruling now without markdown code fences.
         """.trimIndent()
 
         val cleanKey = customApiKey.trim()

@@ -6,7 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.ai.JudicialTemplates
 import com.example.data.model.AppLanguage
+import com.example.data.model.CaseJudicialMeta
+import com.example.data.model.JudicialTemplateType
 import com.example.data.model.ZemeniModelOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -28,6 +31,8 @@ data class LocalAppPreferences(
     val activeCaseId: String = "",
     val geminiApiKey: String = "",
     val knownAccounts: List<KnownGoogleAccount> = emptyList(),
+    val caseMetaMap: Map<String, CaseJudicialMeta> = emptyMap(),
+    val devicePasscode: String = "",
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -38,6 +43,8 @@ class UserPreferencesRepository(private val context: Context) {
         val ACTIVE_CASE_ID = stringPreferencesKey("active_case_id")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val KNOWN_ACCOUNTS_JSON = stringPreferencesKey("known_accounts_json")
+        val CASE_META_JSON = stringPreferencesKey("case_meta_json")
+        val DEVICE_PASSCODE = stringPreferencesKey("device_passcode")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.zemeniDataStore.data.map { prefs ->
@@ -48,6 +55,8 @@ class UserPreferencesRepository(private val context: Context) {
             activeCaseId = prefs[Keys.ACTIVE_CASE_ID].orEmpty(),
             geminiApiKey = prefs[Keys.GEMINI_API_KEY].orEmpty(),
             knownAccounts = decodeAccounts(prefs[Keys.KNOWN_ACCOUNTS_JSON].orEmpty()),
+            caseMetaMap = decodeCaseMetaMap(prefs[Keys.CASE_META_JSON].orEmpty()),
+            devicePasscode = prefs[Keys.DEVICE_PASSCODE].orEmpty(),
         )
     }
 
@@ -69,6 +78,20 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setGeminiApiKey(apiKey: String) {
         context.zemeniDataStore.edit { it[Keys.GEMINI_API_KEY] = apiKey.trim().take(256) }
+    }
+
+    suspend fun setDevicePasscode(pin: String) {
+        val cleanPin = pin.filter { it.isDigit() }.take(8)
+        context.zemeniDataStore.edit { it[Keys.DEVICE_PASSCODE] = cleanPin }
+    }
+
+    suspend fun saveCaseJudicialMeta(caseId: String, meta: CaseJudicialMeta) {
+        if (caseId.isBlank()) return
+        context.zemeniDataStore.edit { prefs ->
+            val current = decodeCaseMetaMap(prefs[Keys.CASE_META_JSON].orEmpty()).toMutableMap()
+            current[caseId] = meta
+            prefs[Keys.CASE_META_JSON] = encodeCaseMetaMap(current)
+        }
     }
 
     suspend fun recordSignedInAccount(uid: String, email: String?, displayName: String?) {
@@ -120,5 +143,55 @@ class UserPreferencesRepository(private val context: Context) {
             )
         }
         return arr.toString()
+    }
+
+    private fun decodeCaseMetaMap(raw: String): Map<String, CaseJudicialMeta> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = mutableMapOf<String, CaseJudicialMeta>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val caseId = keys.next()
+                val obj = root.optJSONObject(caseId) ?: continue
+                val judgesArr = obj.optJSONArray("judges")
+                val judges = if (judgesArr != null) {
+                    buildList {
+                        for (i in 0 until judgesArr.length()) {
+                            val j = judgesArr.optString(i, "").trim()
+                            if (j.isNotEmpty()) add(j)
+                        }
+                    }.ifEmpty { listOf(JudicialTemplates.DEFAULT_JUDGE) }
+                } else {
+                    listOf(JudicialTemplates.DEFAULT_JUDGE)
+                }
+                result[caseId] = CaseJudicialMeta(
+                    fileNumber = obj.optString("fileNumber", ""),
+                    ethiopianDate = obj.optString("ethiopianDate", ""),
+                    templateType = JudicialTemplateType.fromRaw(obj.optString("templateType", "")),
+                    judges = judges,
+                    judgeDirection = obj.optString("judgeDirection", ""),
+                )
+            }
+            result.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeCaseMetaMap(map: Map<String, CaseJudicialMeta>): String {
+        val root = JSONObject()
+        map.forEach { (caseId, meta) ->
+            val judgesArr = JSONArray()
+            meta.judges.filter { it.isNotBlank() }.forEach { judgesArr.put(it) }
+            root.put(
+                caseId,
+                JSONObject()
+                    .put("fileNumber", meta.fileNumber.take(80))
+                    .put("ethiopianDate", meta.ethiopianDate.take(40))
+                    .put("templateType", meta.templateType.name)
+                    .put("judges", judgesArr)
+                    .put("judgeDirection", meta.judgeDirection.take(4000))
+            )
+        }
+        return root.toString()
     }
 }

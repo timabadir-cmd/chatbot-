@@ -132,7 +132,7 @@ object LockedPdfExporter {
 
                 // Subtle diagonal locked watermark
                 canvas.withRotation(-32f, PAGE_WIDTH / 2f, PAGE_HEIGHT / 2f) {
-                    drawText("LOCKED • ዘመናይ • ZEMENI", PAGE_WIDTH / 2f, PAGE_HEIGHT / 2f, watermarkPaint)
+                    drawText("የሐረሪ ክልል ከፍተኛ ፍርድ ቤት - ኦፊሴላዊ ቅጂ", PAGE_WIDTH / 2f, PAGE_HEIGHT / 2f, watermarkPaint)
                 }
 
                 var cursorY = MARGIN_TOP.toFloat()
@@ -160,7 +160,7 @@ object LockedPdfExporter {
                         goldAccentPaint,
                     )
 
-                    val courtLabel = payload.courtName.ifBlank { "Zemeni Judicial Chamber" }
+                    val courtLabel = payload.courtName.ifBlank { "የሐረሪ ክልል ከፍተኛ ፍርድ ቤት" }
                     canvas.drawText(courtLabel.take(72), MARGIN_X.toFloat() + 6f, bandTop + 22f, courtPaint)
                     canvas.drawText(payload.title.ifBlank { "Legal Record" }.take(64), MARGIN_X.toFloat() + 6f, bandTop + 44f, titlePaint)
 
@@ -273,7 +273,7 @@ object LockedPdfExporter {
         val lineY = (PAGE_HEIGHT - MARGIN_BOTTOM + 10).toFloat()
         canvas.drawLine(MARGIN_X.toFloat(), lineY, (PAGE_WIDTH - MARGIN_X).toFloat(), lineY, dividerPaint)
         canvas.drawText(
-            "Zemeni ዘመናይ • Locked Print-Ready PDF • $exportStamp",
+            "የሐረሪ ክልል ከፍተኛ ፍርድ ቤት - ኦፊሴላዊ ቅጂ • $exportStamp",
             MARGIN_X.toFloat(),
             lineY + 16f,
             footerPaint,

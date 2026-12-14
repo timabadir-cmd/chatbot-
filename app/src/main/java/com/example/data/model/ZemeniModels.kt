@@ -57,6 +57,29 @@ enum class DraftGrade {
     }
 }
 
+enum class JudicialTemplateType(
+    val draftType: DraftType,
+    val amharicLabel: String,
+    val englishLabel: String,
+) {
+    APPEAL_JUDGMENT(DraftType.JUDGMENT, "የይግባኝ ውሳኔ", "Appeal Judgment"),
+    DIRECT_JUDGMENT(DraftType.JUDGMENT, "የቀጥታ ውሳኔ", "Direct Judgment"),
+    RULING(DraftType.RULING, "ብይን", "Ruling (ብይን)");
+
+    companion object {
+        fun fromRaw(raw: String?): JudicialTemplateType =
+            entries.firstOrNull { it.name == raw } ?: DIRECT_JUDGMENT
+    }
+}
+
+data class CaseJudicialMeta(
+    val fileNumber: String = "",
+    val ethiopianDate: String = "",
+    val templateType: JudicialTemplateType = JudicialTemplateType.DIRECT_JUDGMENT,
+    val judges: List<String> = listOf("ኑህ መሀመድ"),
+    val judgeDirection: String = "",
+)
+
 enum class MessageRole {
     USER,
     BOT;

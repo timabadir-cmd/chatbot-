@@ -4,12 +4,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,15 +22,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -57,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +89,7 @@ import com.example.ui.theme.ZemeniGoldBorder
 import com.example.ui.theme.ZemeniGoldLight
 import com.example.ui.theme.ZemeniGoldSoft
 import com.example.ui.theme.ZemeniOnGold
+import com.example.ui.theme.ZemeniSuccess
 import com.example.ui.theme.ZemeniTextMain
 import com.example.ui.theme.ZemeniTextMuted
 import java.text.SimpleDateFormat
@@ -341,11 +349,16 @@ fun SettingsDialog(
     currentModel: ZemeniModelOption,
     currentCourtName: String,
     currentGeminiApiKey: String,
+    currentPasscode: String,
+    isTestingConnection: Boolean,
+    connectionTestResult: String?,
     userEmail: String?,
     knownAccounts: List<KnownGoogleAccount>,
     isSwitchingAccount: Boolean = false,
     switchAccountError: String? = null,
     onDismiss: () -> Unit,
+    onTestConnection: (String) -> Unit,
+    onSetPasscode: (String) -> Boolean,
     onSave: (AppLanguage, ZemeniModelOption, String, String) -> Unit,
     onSwitchAccount: () -> Unit,
     onSignOut: () -> Unit,
@@ -355,6 +368,7 @@ fun SettingsDialog(
     var courtName by remember(currentCourtName) { mutableStateOf(currentCourtName) }
     var geminiApiKey by remember(currentGeminiApiKey) { mutableStateOf(currentGeminiApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
+    var pinInput by remember(currentPasscode) { mutableStateOf(currentPasscode) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -505,6 +519,149 @@ fun SettingsDialog(
                         style = MaterialTheme.typography.labelSmall,
                         color = ZemeniTextMuted,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onTestConnection(geminiApiKey) },
+                            enabled = !isTestingConnection,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ZemeniCyanBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = ZemeniCyanSoft,
+                                contentColor = ZemeniCyanLight,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("settings_test_connection_btn"),
+                        ) {
+                            if (isTestingConnection) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = ZemeniCyanLight,
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.testConnectionButton, style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (!connectionTestResult.isNullOrBlank()) {
+                            Text(
+                                text = connectionTestResult,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (connectionTestResult.startsWith(strings.connectionFailedPrefix)) {
+                                    ZemeniDanger
+                                } else {
+                                    ZemeniSuccess
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // Optional Device Passcode Lock (PIN)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZemeniBgCard,
+                    border = BorderStroke(1.dp, ZemeniBorder),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = ZemeniGoldLight,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = strings.passcodeSettingsLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ZemeniGoldLight,
+                                )
+                            }
+                            if (currentPasscode.isNotBlank()) {
+                                Text(
+                                    text = strings.passcodeActiveBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZemeniSuccess,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { raw ->
+                                pinInput = raw.filter { it.isDigit() }.take(8)
+                            },
+                            placeholder = { Text(strings.passcodePinHint) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            colors = zemeniFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_passcode_input"),
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSetPasscode(pinInput) },
+                                enabled = pinInput.length >= 4,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ZemeniGoldBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ZemeniGoldSoft,
+                                    contentColor = ZemeniGoldLight,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_set_pin_btn"),
+                            ) {
+                                Text(strings.passcodeSetButton, style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (currentPasscode.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        pinInput = ""
+                                        onSetPasscode("")
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, ZemeniBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = ZemeniBgElevated,
+                                        contentColor = ZemeniDanger,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_clear_pin_btn"),
+                                ) {
+                                    Text(strings.passcodeClearButton, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Multiple Google Accounts & Sign Out
@@ -657,6 +814,251 @@ fun SettingsDialog(
                     ) {
                         Text(strings.saveSettingsButton, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ApiKeyQuickDialog(
+    strings: ZemeniStrings,
+    currentApiKey: String,
+    isTestingConnection: Boolean,
+    connectionTestResult: String?,
+    onTestConnection: (String) -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var apiKey by remember(currentApiKey) { mutableStateOf(currentApiKey) }
+    var showKey by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ZemeniBgSurface,
+        titleContentColor = ZemeniGoldLight,
+        textContentColor = ZemeniTextMain,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Key, contentDescription = null, tint = ZemeniGoldLight)
+                Text(strings.apiKeyModalTitle, style = MaterialTheme.typography.titleMedium)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text(strings.geminiApiKeyLabel) },
+                    placeholder = { Text(strings.geminiApiKeyHint) },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (apiKey.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { apiKey = "" },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Filled.Clear, contentDescription = strings.clearApiKeyButton, tint = ZemeniTextMuted)
+                                }
+                            }
+                            IconButton(
+                                onClick = { showKey = !showKey },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = strings.geminiApiKeyLabel,
+                                    tint = ZemeniCyanLight,
+                                )
+                            }
+                        }
+                    },
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    colors = zemeniFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_api_key_input"),
+                )
+
+                Text(
+                    text = strings.geminiApiKeyHelp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ZemeniTextMuted,
+                )
+
+                OutlinedButton(
+                    onClick = { onTestConnection(apiKey) },
+                    enabled = !isTestingConnection,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("quick_test_connection_btn"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ZemeniCyanBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ZemeniCyanSoft,
+                        contentColor = ZemeniCyanLight,
+                    ),
+                ) {
+                    if (isTestingConnection) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = ZemeniCyanLight,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(strings.testConnectionButton, style = MaterialTheme.typography.labelMedium)
+                }
+
+                if (!connectionTestResult.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ZemeniBgCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (connectionTestResult.startsWith(strings.connectionFailedPrefix)) ZemeniDanger else ZemeniSuccess,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = if (connectionTestResult.startsWith(strings.connectionFailedPrefix)) ZemeniDanger else ZemeniSuccess,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = connectionTestResult,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (connectionTestResult.startsWith(strings.connectionFailedPrefix)) ZemeniDanger else ZemeniSuccess,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSaveApiKey(apiKey)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = ZemeniGold, contentColor = ZemeniOnGold),
+                modifier = Modifier.testTag("quick_api_key_save_btn"),
+            ) {
+                Text(strings.saveButton, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.closeButton, color = ZemeniTextMuted)
+            }
+        },
+    )
+}
+
+@Composable
+fun PasscodeLockOverlay(
+    strings: ZemeniStrings,
+    onVerifyPin: (String) -> Boolean,
+    onForgotUnlockWithGoogle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var pin by remember { mutableStateOf("") }
+    var wrongAttempt by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ZemeniBgSurface.copy(alpha = 0.98f))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = ZemeniBgCard,
+            border = BorderStroke(1.dp, ZemeniGoldBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = strings.passcodeTitle,
+                    tint = ZemeniGoldLight,
+                    modifier = Modifier.size(38.dp),
+                )
+                Text(
+                    text = strings.passcodeTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ZemeniGoldLight,
+                )
+                Text(
+                    text = strings.passcodeUnlockHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ZemeniTextMuted,
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { raw ->
+                        wrongAttempt = false
+                        pin = raw.filter { it.isDigit() }.take(8)
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = zemeniFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("passcode_gate_input"),
+                )
+                if (wrongAttempt) {
+                    Text(
+                        text = strings.passcodeWrongNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZemeniDanger,
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (!onVerifyPin(pin)) {
+                            wrongAttempt = true
+                            pin = ""
+                        }
+                    },
+                    enabled = pin.length >= 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("passcode_unlock_btn"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ZemeniGold,
+                        contentColor = ZemeniOnGold,
+                    ),
+                ) {
+                    Text(strings.passcodeEnterButton, fontWeight = FontWeight.Bold)
+                }
+                TextButton(
+                    onClick = onForgotUnlockWithGoogle,
+                    modifier = Modifier.testTag("passcode_google_fallback_btn"),
+                ) {
+                    Text(strings.passcodeForgotFallback, color = ZemeniCyanLight)
                 }
             }
         }

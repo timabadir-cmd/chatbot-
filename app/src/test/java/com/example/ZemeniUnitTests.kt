@@ -1,9 +1,15 @@
 package com.example
 
 import com.example.data.ai.GeminiRestClient
+import com.example.data.ai.JudicialTemplates
 import com.example.data.model.AppLanguage
+import com.example.data.model.CaseJudicialMeta
+import com.example.data.model.DraftType
+import com.example.data.model.JudicialTemplateType
+import com.example.data.model.LegalCase
 import com.example.data.model.StyleDoc
 import com.example.ui.i18n.ZemeniI18n
+import com.example.ui.viewmodel.ZemeniTab
 import com.example.util.AmharicNormalizer
 import com.example.util.LegalSearchScope
 import com.example.voice.PreparedAudio
@@ -31,19 +37,76 @@ class ZemeniUnitTests {
     }
 
     @Test
-    fun amharicStrings_defineGroupedMenusAndSubmenus() {
+    fun navigationAndJudicialStrings_defineTwoMenusAndDeepDecisionLabels() {
+        assertEquals(listOf(ZemeniTab.WORKSPACE, ZemeniTab.ARCHIVES), ZemeniTab.entries)
+
         val am = ZemeniI18n.get(AppLanguage.AMHARIC)
-        assertEquals("የሕግ ምክክርና ውይይት", am.tabChat)
-        assertEquals("የረቂቅ ዝግጅት", am.menuDraftPrep)
-        assertEquals("ክስና መልስ ማጠቃለያ", am.tabSummary)
-        assertEquals("ውሳኔ / ብይን ረቂቅ", am.tabDraft)
-        assertEquals("መዝገብ ቤት", am.menuRegistryOffice)
-        assertEquals("የተዘጉ መዝገቦች ማህደር", am.tabArchives)
-        assertEquals("የአጻጻፍ መመሪያ", am.tabStyle)
+        assertEquals("መዝገብ እና ውይይት", am.navWorkspaceMenu)
+        assertEquals("Archives (ማህደር)", am.navArchivesMenu)
+        assertEquals("ውሳኔ/ብይን ረቂቅ እና ጭብጥ አዘጋጅ", am.prepareDecisionAndIssuesBtn)
+        assertTrue(am.testConnectionButton.isNotBlank())
+        assertTrue(am.syncOnlineLabel.isNotBlank())
+        assertTrue(am.passcodeTitle.isNotBlank())
 
         val en = ZemeniI18n.get(AppLanguage.ENGLISH)
-        assertEquals("Draft Preparation", en.menuDraftPrep)
-        assertEquals("Records Office", en.menuRegistryOffice)
+        assertEquals("Case Workspace & Chat", en.navWorkspaceMenu)
+        assertEquals("Archives & Style", en.navArchivesMenu)
+        assertEquals("ውሳኔ/ብይን ረቂቅ እና ጭብጥ አዘጋጅ", en.prepareDecisionAndIssuesBtn)
+    }
+
+    @Test
+    fun judicialTemplates_encodeAllThreeTemplatesWithRequiredProvisionsAndClosings() {
+        assertEquals("ኑህ መሀመድ", JudicialTemplates.DEFAULT_JUDGE)
+        assertTrue(JudicialTemplates.QUICK_ADD_JUDGES.contains("አብራሂም ረሺድ"))
+        assertTrue(JudicialTemplates.QUICK_ADD_JUDGES.contains("ቲማጅ አብዱልቃድር"))
+
+        val dummyCase = LegalCase(id = "c1", title = "ፍ/መ/ቁ 14820")
+
+        val appeal = JudicialTemplates.buildTemplateBlueprint(
+            meta = CaseJudicialMeta(
+                fileNumber = "ይግ/መ/ቁ 9001",
+                ethiopianDate = "05/06/2018 ዓ.ም.",
+                templateType = JudicialTemplateType.APPEAL_JUDGMENT,
+                judges = listOf("ኑህ መሀመድ", "አብራሂም ረሺድ", "ቲማጅ አብዱልቃድር"),
+            ),
+            activeCase = dummyCase,
+            courtName = "የሐረሪ ክልል ከፍተኛ ፍርድ ቤት",
+            language = AppLanguage.AMHARIC,
+        )
+        assertTrue(appeal.contains("348"))
+        assertTrue(appeal.contains("መዝገቡ የተቀጠረው ለውሳኔ ሲሆን ተመርምሮ የሚከተለው ተወስኗል።"))
+        assertTrue(appeal.contains("የማይነበብ የሶስቱም ዳኞች ፊርማ አለበት።"))
+
+        val direct = JudicialTemplates.buildTemplateBlueprint(
+            meta = CaseJudicialMeta(
+                fileNumber = "ፍ/መ/ቁ 14820",
+                ethiopianDate = "05/06/2018 ዓ.ም.",
+                templateType = JudicialTemplateType.DIRECT_JUDGMENT,
+                judges = listOf("ኑህ መሀመድ"),
+            ),
+            activeCase = dummyCase,
+            courtName = "",
+            language = AppLanguage.AMHARIC,
+        )
+        assertEquals(DraftType.JUDGMENT, JudicialTemplateType.DIRECT_JUDGMENT.draftType)
+        assertTrue(direct.contains("መዝገቡ ተዘግቷል፤ ወደ መዝገብ ቤት ይመለስ።"))
+        assertTrue(direct.contains("የማይነበብ የዳኛው ፊርማ አለበት።"))
+
+        val ruling = JudicialTemplates.buildTemplateBlueprint(
+            meta = CaseJudicialMeta(
+                fileNumber = "ፍ/መ/ቁ 2204",
+                ethiopianDate = "05/06/2018 ዓ.ም.",
+                templateType = JudicialTemplateType.RULING,
+                judges = listOf("ኑህ መሀመድ"),
+            ),
+            activeCase = dummyCase,
+            courtName = "",
+            language = AppLanguage.AMHARIC,
+        )
+        assertEquals(DraftType.RULING, JudicialTemplateType.RULING.draftType)
+        assertTrue(ruling.contains("244"))
+        assertTrue(ruling.contains("መዝገቡ የተቀጠረው ለብይን ሲሆን ተመርምሮ የሚከተለው ተበይኗል።"))
+        assertTrue(ruling.contains("ት ዕ ዛ ዝ"))
     }
 
     @Test
@@ -141,7 +204,7 @@ class ZemeniUnitTests {
     @Test
     fun geminiRestClient_mapsModelIdsAndNewStringsExist() {
         val hydrogenCandidates = GeminiRestClient.buildRestCandidateModels("gemini-4-hydrogen")
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite"), hydrogenCandidates)
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"), hydrogenCandidates)
 
         val am = ZemeniI18n.get(AppLanguage.AMHARIC)
         val en = ZemeniI18n.get(AppLanguage.ENGLISH)

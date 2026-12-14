@@ -6,11 +6,14 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiLegalRepository
+import com.example.data.ai.JudicialTemplates
 import com.example.data.firestore.ZemeniFirestoreRepository
 import com.example.data.model.AppLanguage
+import com.example.data.model.CaseJudicialMeta
 import com.example.data.model.ChatMessage
 import com.example.data.model.DraftGrade
 import com.example.data.model.DraftType
+import com.example.data.model.JudicialTemplateType
 import com.example.data.model.LegalCase
 import com.example.data.model.MessageRole
 import com.example.data.model.StyleDoc
@@ -47,11 +50,13 @@ import java.util.Date
 import java.util.Locale
 
 enum class ZemeniTab {
-    CHAT,
-    SUMMARY,
-    DRAFT,
+    WORKSPACE,
     ARCHIVES,
-    STYLE,
+}
+
+enum class WorkspaceSubView {
+    DECISION_PREP,
+    DISCUSSION,
 }
 
 data class DraftRefineTurn(
@@ -67,12 +72,16 @@ sealed interface StreamLoadState<out T> {
 }
 
 data class ZemeniUiState(
-    val selectedTab: ZemeniTab = ZemeniTab.CHAT,
+    val selectedTab: ZemeniTab = ZemeniTab.WORKSPACE,
+    val workspaceSubView: WorkspaceSubView = WorkspaceSubView.DECISION_PREP,
     val language: AppLanguage = AppLanguage.AMHARIC,
     val model: ZemeniModelOption = ZemeniModelOption.HYDROGEN,
     val courtName: String = "",
     val activeCaseId: String = "",
+    val caseMetaMap: Map<String, CaseJudicialMeta> = emptyMap(),
     val chatInput: String = "",
+    val plaintiffPleadingsInput: String = "",
+    val defendantPleadingsInput: String = "",
     val rawPleadingsInput: String = "",
     val summaryDraft: String = "",
     val draftEditorText: String = "",
@@ -85,12 +94,20 @@ data class ZemeniUiState(
     val archiveCaseTypeFilter: String? = null,
     val isImportingDocs: Boolean = false,
     val chatPendingImages: List<Uri> = emptyList(),
+    val plaintiffPendingImages: List<Uri> = emptyList(),
+    val defendantPendingImages: List<Uri> = emptyList(),
     val summaryPendingImages: List<Uri> = emptyList(),
     val isGenerating: Boolean = false,
+    val twoStepStage: Int = 0,
     val generatingTarget: ZemeniTab? = null,
     val streamingChatText: String? = null,
     val geminiApiKey: String = "",
+    val isTestingConnection: Boolean = false,
+    val connectionTestResult: String? = null,
     val knownAccounts: List<KnownGoogleAccount> = emptyList(),
+    val devicePasscode: String = "",
+    val isPasscodeLocked: Boolean = false,
+    val isOnline: Boolean = true,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
 )
@@ -192,11 +209,18 @@ class ZemeniViewModel(
 
     private var syncedCaseId: String = ""
     private var syncedStyleFromServer: Boolean = false
+    private var hasInitializedPasscodeGate: Boolean = false
 
     init {
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { local ->
                 voiceController.setCustomApiKey(local.geminiApiKey)
+                val shouldLock = if (!hasInitializedPasscodeGate) {
+                    hasInitializedPasscodeGate = true
+                    local.devicePasscode.isNotBlank()
+                } else {
+                    _uiState.value.isPasscodeLocked && local.devicePasscode.isNotBlank()
+                }
                 _uiState.update { cur ->
                     cur.copy(
                         language = local.language,
@@ -205,6 +229,9 @@ class ZemeniViewModel(
                         activeCaseId = cur.activeCaseId.ifEmpty { local.activeCaseId },
                         geminiApiKey = local.geminiApiKey,
                         knownAccounts = local.knownAccounts,
+                        caseMetaMap = local.caseMetaMap,
+                        devicePasscode = local.devicePasscode,
+                        isPasscodeLocked = shouldLock,
                     )
                 }
             }
@@ -286,6 +313,19 @@ class ZemeniViewModel(
         _uiState.update { it.copy(selectedTab = tab) }
     }
 
+    fun selectWorkspaceSubView(subView: WorkspaceSubView) {
+        _uiState.update {
+            it.copy(
+                selectedTab = ZemeniTab.WORKSPACE,
+                workspaceSubView = subView,
+            )
+        }
+    }
+
+    fun setOnlineStatus(online: Boolean) {
+        _uiState.update { it.copy(isOnline = online) }
+    }
+
     fun selectCase(caseId: String) {
         val cases = (casesState.value as? StreamLoadState.Success)?.data.orEmpty()
         val chosen = cases.firstOrNull { it.id == caseId }
@@ -350,9 +390,143 @@ class ZemeniViewModel(
     fun updateGeminiApiKey(apiKey: String) {
         val cleanKey = apiKey.trim().take(256)
         voiceController.setCustomApiKey(cleanKey)
-        _uiState.update { it.copy(geminiApiKey = cleanKey) }
+        _uiState.update { it.copy(geminiApiKey = cleanKey, connectionTestResult = null) }
         viewModelScope.launch {
             prefsRepo.setGeminiApiKey(cleanKey)
+        }
+    }
+
+    fun clearConnectionTestResult() {
+        _uiState.update { it.copy(connectionTestResult = null) }
+    }
+
+    fun testGeminiConnection(overrideApiKey: String? = null) {
+        val snapshot = _uiState.value
+        if (snapshot.isTestingConnection) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val keyToTest = (overrideApiKey ?: snapshot.geminiApiKey).trim().take(256)
+
+        _uiState.update {
+            it.copy(
+                isTestingConnection = true,
+                connectionTestResult = strings.testingConnectionLabel,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val elapsedMs = aiRepo.testAiConnection(
+                    preferredModel = snapshot.model,
+                    customApiKey = keyToTest,
+                )
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionTestResult = String.format(
+                            Locale.getDefault(),
+                            strings.connectionSuccessFormat,
+                            elapsedMs,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionTestResult = "${strings.connectionFailedPrefix}${e.localizedMessage ?: "Error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setDevicePasscode(pin: String): Boolean {
+        val clean = pin.trim().filter { it.isDigit() }.take(8)
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        if (clean.isNotEmpty() && clean.length < 4) {
+            _uiState.update { it.copy(snackbarMessage = strings.passcodeInvalidFormatNotice) }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                devicePasscode = clean,
+                isPasscodeLocked = false,
+                snackbarMessage = strings.savedNotice,
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.setDevicePasscode(clean)
+        }
+        return true
+    }
+
+    fun unlockWithPasscode(pin: String): Boolean {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val target = _uiState.value.devicePasscode
+        if (target.isBlank() || pin.trim() == target) {
+            _uiState.update { it.copy(isPasscodeLocked = false) }
+            return true
+        }
+        _uiState.update { it.copy(snackbarMessage = strings.passcodeWrongNotice) }
+        return false
+    }
+
+    fun bypassPasscodeViaGoogle() {
+        _uiState.update { it.copy(isPasscodeLocked = false) }
+    }
+
+    fun activeCaseMeta(): CaseJudicialMeta {
+        val s = _uiState.value
+        val active = currentActiveCase()
+        val stored = s.caseMetaMap[s.activeCaseId]
+        if (stored != null) return stored
+        val defaultTemplate = if (active?.draftTypeEnum() == DraftType.JUDGMENT) {
+            JudicialTemplateType.DIRECT_JUDGMENT
+        } else {
+            JudicialTemplateType.RULING
+        }
+        return CaseJudicialMeta(
+            fileNumber = active?.title.orEmpty(),
+            ethiopianDate = JudicialTemplates.approximateEthiopianDateString(),
+            templateType = defaultTemplate,
+            judges = listOf(JudicialTemplates.DEFAULT_JUDGE),
+            judgeDirection = "",
+        )
+    }
+
+    fun updateActiveCaseMeta(updated: CaseJudicialMeta) {
+        val caseId = _uiState.value.activeCaseId
+        if (caseId.isBlank()) return
+        val normalizedJudges = updated.judges.map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(JudicialTemplates.DEFAULT_JUDGE) }
+        val cleanMeta = updated.copy(
+            fileNumber = updated.fileNumber.take(120),
+            ethiopianDate = updated.ethiopianDate.take(40),
+            judges = normalizedJudges,
+            judgeDirection = updated.judgeDirection.take(4000),
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                caseMetaMap = cur.caseMetaMap + (caseId to cleanMeta),
+                selectedDraftType = cleanMeta.templateType.draftType,
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.saveCaseJudicialMeta(caseId, cleanMeta)
+            val currentCase = currentActiveCase()
+            val newTitle = cleanMeta.fileNumber.trim().takeIf { it.isNotEmpty() && it != currentCase?.title }
+            val newCat = cleanMeta.templateType.amharicLabel.takeIf { it != currentCase?.category }
+            val newDraftType = cleanMeta.templateType.draftType.takeIf { it != currentCase?.draftTypeEnum() }
+            if (newTitle != null || newCat != null || newDraftType != null) {
+                firestoreRepo.updateCaseFields(
+                    userId = currentUserId,
+                    caseId = caseId,
+                    title = newTitle,
+                    category = newCat,
+                    draftType = newDraftType,
+                )
+            }
         }
     }
 
@@ -360,11 +534,50 @@ class ZemeniViewModel(
         _uiState.update { it.copy(chatInput = text) }
     }
 
+    fun onPlaintiffPleadingsChange(text: String) {
+        _uiState.update { it.copy(plaintiffPleadingsInput = text) }
+    }
+
+    fun onDefendantPleadingsChange(text: String) {
+        _uiState.update { it.copy(defendantPleadingsInput = text) }
+    }
+
+    fun addPlaintiffImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(plaintiffPendingImages = (cur.plaintiffPendingImages + uris).distinct().take(15))
+        }
+    }
+
+    fun removePlaintiffImage(index: Int) {
+        _uiState.update { cur ->
+            val list = cur.plaintiffPendingImages.toMutableList()
+            if (index in list.indices) list.removeAt(index)
+            cur.copy(plaintiffPendingImages = list)
+        }
+    }
+
+    fun addDefendantImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(defendantPendingImages = (cur.defendantPendingImages + uris).distinct().take(15))
+        }
+    }
+
+    fun removeDefendantImage(index: Int) {
+        _uiState.update { cur ->
+            val list = cur.defendantPendingImages.toMutableList()
+            if (index in list.indices) list.removeAt(index)
+            cur.copy(defendantPendingImages = list)
+        }
+    }
+
     fun prefillChatPrompt(prompt: String) {
         _uiState.update {
             it.copy(
                 chatInput = prompt,
-                selectedTab = ZemeniTab.CHAT,
+                selectedTab = ZemeniTab.WORKSPACE,
+                workspaceSubView = WorkspaceSubView.DISCUSSION,
             )
         }
     }
@@ -560,7 +773,7 @@ class ZemeniViewModel(
             _uiState.update {
                 it.copy(
                     isGenerating = true,
-                    generatingTarget = ZemeniTab.CHAT,
+                    generatingTarget = ZemeniTab.WORKSPACE,
                     streamingChatText = "",
                     errorMessage = null,
                 )
@@ -622,7 +835,8 @@ class ZemeniViewModel(
         _uiState.update {
             it.copy(
                 summaryDraft = combined,
-                selectedTab = ZemeniTab.SUMMARY,
+                selectedTab = ZemeniTab.WORKSPACE,
+                workspaceSubView = WorkspaceSubView.DECISION_PREP,
             )
         }
         if (caseId.isNotBlank()) {
@@ -638,12 +852,150 @@ class ZemeniViewModel(
         _uiState.update {
             it.copy(
                 draftEditorText = combined,
-                selectedTab = ZemeniTab.DRAFT,
+                selectedTab = ZemeniTab.WORKSPACE,
+                workspaceSubView = WorkspaceSubView.DECISION_PREP,
             )
         }
         if (caseId.isNotBlank()) {
             viewModelScope.launch {
                 firestoreRepo.updateCaseFields(currentUserId, caseId, draft = combined)
+            }
+        }
+    }
+
+    fun prepareTwoStepDecisionAndIssues(context: Context) {
+        val snapshot = _uiState.value
+        if (snapshot.isGenerating) return
+        val strings = ZemeniI18n.get(snapshot.language)
+        val hasInput = snapshot.plaintiffPendingImages.isNotEmpty() ||
+            snapshot.defendantPendingImages.isNotEmpty() ||
+            snapshot.plaintiffPleadingsInput.isNotBlank() ||
+            snapshot.defendantPleadingsInput.isNotBlank() ||
+            snapshot.summaryDraft.isNotBlank()
+        if (!hasInput) {
+            _uiState.update { it.copy(snackbarMessage = strings.needInputWarning) }
+            return
+        }
+        val caseId = snapshot.activeCaseId
+        if (caseId.isBlank()) return
+
+        val meta = activeCaseMeta()
+        val pUris = snapshot.plaintiffPendingImages
+        val dUris = snapshot.defendantPendingImages
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                twoStepStage = 1,
+                generatingTarget = ZemeniTab.WORKSPACE,
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            val plaintiffBitmaps = mutableListOf<android.graphics.Bitmap>()
+            val defendantBitmaps = mutableListOf<android.graphics.Bitmap>()
+            try {
+                // STEP 1: Deep Case Extraction & Issue Framing
+                pUris.forEach { uri ->
+                    aiRepo.decodeAndCompressBitmap(context, uri)?.let { plaintiffBitmaps.add(it) }
+                }
+                dUris.forEach { uri ->
+                    aiRepo.decodeAndCompressBitmap(context, uri)?.let { defendantBitmaps.add(it) }
+                }
+
+                val step1Result = try {
+                    aiRepo.step1DeepCaseExtraction(
+                        preferredModel = snapshot.model,
+                        language = snapshot.language,
+                        courtName = snapshot.courtName,
+                        activeCase = currentActiveCase(),
+                        meta = meta,
+                        styleGuide = snapshot.styleGuideText,
+                        plaintiffText = snapshot.plaintiffPleadingsInput,
+                        defendantText = snapshot.defendantPleadingsInput,
+                        plaintiffBitmaps = plaintiffBitmaps,
+                        defendantBitmaps = defendantBitmaps,
+                        existingSummary = snapshot.summaryDraft,
+                        customApiKey = snapshot.geminiApiKey,
+                    ) { partial ->
+                        _uiState.update { it.copy(summaryDraft = partial) }
+                    }
+                } finally {
+                    plaintiffBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                    defendantBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                }
+
+                val extractionText = step1Result.ifBlank { snapshot.summaryDraft }
+                if (extractionText.isBlank()) {
+                    _uiState.update { it.copy(errorMessage = "Step 1 extraction returned an empty result.") }
+                    return@launch
+                }
+
+                _uiState.update {
+                    it.copy(
+                        summaryDraft = extractionText,
+                        twoStepStage = 2,
+                    )
+                }
+                firestoreRepo.updateCaseFields(
+                    userId = currentUserId,
+                    caseId = caseId,
+                    summary = extractionText,
+                    draftType = meta.templateType.draftType,
+                )
+
+                // STEP 2: Deep Legal Analysis & Full Judgment Drafting
+                val recentMsgs = (messagesState.value as? StreamLoadState.Success)?.data.orEmpty()
+                val step2Draft = aiRepo.step2DeepJudgmentDrafting(
+                    preferredModel = snapshot.model,
+                    language = snapshot.language,
+                    courtName = snapshot.courtName,
+                    activeCase = currentActiveCase(),
+                    meta = meta,
+                    styleGuide = snapshot.styleGuideText,
+                    styleRefs = styleReferenceDocs(),
+                    excellentCases = excellentCases(),
+                    step1Extraction = extractionText,
+                    recentMessages = recentMsgs,
+                    customApiKey = snapshot.geminiApiKey,
+                ) { partial ->
+                    _uiState.update { it.copy(draftEditorText = partial) }
+                }
+
+                if (step2Draft.isNotBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            draftEditorText = step2Draft,
+                            selectedDraftType = meta.templateType.draftType,
+                            snackbarMessage = strings.savedNotice,
+                        )
+                    }
+                    firestoreRepo.updateCaseFields(
+                        userId = currentUserId,
+                        caseId = caseId,
+                        draft = step2Draft,
+                        draftType = meta.templateType.draftType,
+                    )
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Step 2 drafting returned an empty decision.") }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Two-step decision pipeline timed out", e)
+                _uiState.update { it.copy(errorMessage = strings.timeoutErrorNotice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Two-step decision pipeline failed", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Decision preparation failed.") }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        twoStepStage = 0,
+                        generatingTarget = null,
+                    )
+                }
             }
         }
     }
@@ -680,7 +1032,7 @@ class ZemeniViewModel(
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                generatingTarget = ZemeniTab.SUMMARY,
+                generatingTarget = ZemeniTab.WORKSPACE,
                 summaryPendingImages = emptyList(),
                 errorMessage = null,
             )
@@ -760,7 +1112,7 @@ class ZemeniViewModel(
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                generatingTarget = ZemeniTab.DRAFT,
+                generatingTarget = ZemeniTab.WORKSPACE,
                 errorMessage = null,
             )
         }
@@ -828,7 +1180,7 @@ class ZemeniViewModel(
             it.copy(
                 refineInput = if (overrideInstruction == null) "" else it.refineInput,
                 isGenerating = true,
-                generatingTarget = ZemeniTab.DRAFT,
+                generatingTarget = ZemeniTab.WORKSPACE,
                 errorMessage = null,
             )
         }
@@ -1051,7 +1403,7 @@ class ZemeniViewModel(
         _uiState.update {
             it.copy(
                 isGenerating = true,
-                generatingTarget = ZemeniTab.STYLE,
+                generatingTarget = ZemeniTab.ARCHIVES,
                 errorMessage = null,
             )
         }

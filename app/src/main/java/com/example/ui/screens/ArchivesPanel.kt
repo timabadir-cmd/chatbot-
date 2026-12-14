@@ -112,6 +112,9 @@ fun ArchivesPanel(
     onExportCasePdf: (LegalCase) -> Unit,
     onArchiveActiveCase: (String) -> Unit,
     onSelectCase: (String) -> Unit,
+    styleGuideText: String,
+    onStyleGuideChange: (String) -> Unit,
+    onSaveStyleGuide: () -> Unit,
     onLearnStyleAi: () -> Unit,
     onOpenLegalSearch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -572,6 +575,16 @@ fun ArchivesPanel(
                 )
             }
         }
+
+        // Learned Writing Style Blueprint Editor (integrated directly in Archives)
+        StyleBlueprintCard(
+            strings = strings,
+            styleGuideText = styleGuideText,
+            isLearningStyle = isLearningStyle,
+            onLearnStyleAi = onLearnStyleAi,
+            onStyleGuideChange = onStyleGuideChange,
+            onSaveStyleGuide = onSaveStyleGuide,
+        )
     }
 
     if (showPasteDialog) {

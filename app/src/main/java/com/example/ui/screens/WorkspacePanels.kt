@@ -680,7 +680,7 @@ fun DraftPanel(
 }
 
 @Composable
-private fun ModeTogglePill(
+internal fun ModeTogglePill(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -718,7 +718,7 @@ private fun ModeTogglePill(
 }
 
 @Composable
-private fun DraftGradeTierButton(
+internal fun DraftGradeTierButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -932,7 +932,83 @@ fun StyleGuidePanel(
 }
 
 @Composable
-private fun NoticeBanner(text: String) {
+fun StyleBlueprintCard(
+    strings: ZemeniStrings,
+    styleGuideText: String,
+    isLearningStyle: Boolean,
+    onLearnStyleAi: () -> Unit,
+    onStyleGuideChange: (String) -> Unit,
+    onSaveStyleGuide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = ZemeniBgCard,
+        border = BorderStroke(1.dp, ZemeniGoldBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = strings.learnedStyleLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ZemeniGoldLight,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                GoldActionButton(
+                    icon = Icons.Filled.AutoAwesome,
+                    label = strings.learnStyleButton,
+                    isLoading = isLearningStyle,
+                    onClick = onLearnStyleAi,
+                    modifier = Modifier.testTag("archives_learn_style_btn"),
+                )
+            }
+
+            OutlinedTextField(
+                value = styleGuideText,
+                onValueChange = onStyleGuideChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp)
+                    .testTag("style_guide_editor"),
+                placeholder = {
+                    Text(
+                        text = strings.styleEditorHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZemeniTextMuted,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = ZemeniTextMain),
+                shape = RoundedCornerShape(12.dp),
+                colors = zemeniFieldColors(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                GoldActionButton(
+                    icon = Icons.Filled.Save,
+                    label = strings.saveGuideButton,
+                    isLoading = false,
+                    onClick = onSaveStyleGuide,
+                    modifier = Modifier.testTag("save_style_guide_btn"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NoticeBanner(text: String) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = ZemeniGoldSoft,
@@ -950,7 +1026,7 @@ private fun NoticeBanner(text: String) {
 }
 
 @Composable
-private fun GoldActionButton(
+internal fun GoldActionButton(
     icon: ImageVector,
     label: String,
     isLoading: Boolean,
@@ -991,7 +1067,7 @@ private fun GoldActionButton(
 }
 
 @Composable
-private fun SecondaryActionButton(
+internal fun SecondaryActionButton(
     icon: ImageVector,
     label: String,
     isCyan: Boolean = false,

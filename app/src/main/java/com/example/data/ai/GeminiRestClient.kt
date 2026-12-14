@@ -2,8 +2,10 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -45,15 +47,64 @@ object GeminiRestClient {
         return parts
     }
 
+    fun buildLabeledPleadingsPartArray(
+        plaintiffHeader: String,
+        plaintiffBitmaps: List<Bitmap>,
+        defendantHeader: String,
+        defendantBitmaps: List<Bitmap>,
+        promptText: String,
+    ): JSONArray {
+        val parts = JSONArray()
+        if (plaintiffBitmaps.isNotEmpty()) {
+            parts.put(JSONObject().put("text", plaintiffHeader))
+            plaintiffBitmaps.forEachIndexed { idx, bmp ->
+                parts.put(JSONObject().put("text", "[Plaintiff/Appellant Page ${idx + 1}]"))
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                parts.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", b64),
+                    )
+                )
+            }
+        }
+        if (defendantBitmaps.isNotEmpty()) {
+            parts.put(JSONObject().put("text", defendantHeader))
+            defendantBitmaps.forEachIndexed { idx, bmp ->
+                parts.put(JSONObject().put("text", "[Defendant/Respondent Page ${idx + 1}]"))
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                parts.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", b64),
+                    )
+                )
+            }
+        }
+        parts.put(JSONObject().put("text", promptText))
+        return parts
+    }
+
     fun buildRestCandidateModels(preferredModelId: String): List<String> {
         val mapped = when (preferredModelId) {
-            "gemini-4-hydrogen" -> listOf(preferredModelId, "gemini-2.5-flash", "gemini-2.5-flash-lite")
+            "gemini-4-hydrogen" -> listOf(preferredModelId, "gemini-2.5-pro", "gemini-2.5-flash")
             "gemini-3.8-flash" -> listOf(preferredModelId, "gemini-2.5-flash", "gemini-2.5-pro")
             "gemini-3.5-flash-lite" -> listOf(preferredModelId, "gemini-2.5-flash-lite", "gemini-2.5-flash")
             else -> listOf(preferredModelId, "gemini-2.5-flash", "gemini-2.5-flash-lite")
         }
         return mapped.distinct()
     }
+
+    private fun isRetryableStatus(statusCode: Int): Boolean =
+        statusCode == 429 || statusCode == 503 || statusCode == 504
 
     suspend fun generateTtsAudio(
         apiKey: String,
@@ -138,18 +189,37 @@ object GeminiRestClient {
         var lastError: Exception? = null
 
         for (modelId in candidates) {
-            try {
-                return streamSingleModel(
-                    apiKey = apiKey,
-                    modelId = modelId,
-                    systemInstructionText = systemInstructionText,
-                    contentsJson = contentsJson,
-                    onChunk = onChunk,
-                )
-            } catch (e: GeminiRestException) {
-                if (e.statusCode in listOf(401, 403)) throw e
-                if (e.statusCode == 400 && "api key" in e.message.orEmpty().lowercase()) throw e
-                lastError = e
+            var attempt = 0
+            while (attempt < 3) {
+                try {
+                    return streamSingleModel(
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        systemInstructionText = systemInstructionText,
+                        contentsJson = contentsJson,
+                        onChunk = onChunk,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: GeminiRestException) {
+                    if (e.statusCode in listOf(401, 403)) throw e
+                    if (e.statusCode == 400 && "api key" in e.message.orEmpty().lowercase()) throw e
+                    lastError = e
+                    if (isRetryableStatus(e.statusCode) && attempt < 2) {
+                        attempt++
+                        delay(1200L * (1 shl (attempt - 1)))
+                        continue
+                    }
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt < 1) {
+                        attempt++
+                        delay(1000L)
+                        continue
+                    }
+                    break
+                }
             }
         }
         throw lastError ?: IllegalStateException("Gemini REST request failed.")
@@ -165,22 +235,58 @@ object GeminiRestClient {
         var lastError: Exception? = null
 
         for (modelId in candidates) {
-            try {
-                val payload = buildGeneratePayload(systemInstructionText, contentsJson)
-                val responseBody = postJson(
-                    urlStr = "$BASE_URL/$modelId:generateContent",
-                    apiKey = apiKey,
-                    bodyJson = payload.toString(),
-                    readTimeoutMs = 35_000,
-                )
-                return extractTextFromCandidateJson(JSONObject(responseBody)).trim()
-            } catch (e: GeminiRestException) {
-                if (e.statusCode in listOf(401, 403)) throw e
-                if (e.statusCode == 400 && "api key" in e.message.orEmpty().lowercase()) throw e
-                lastError = e
+            var attempt = 0
+            while (attempt < 3) {
+                try {
+                    val payload = buildGeneratePayload(systemInstructionText, contentsJson)
+                    val responseBody = postJson(
+                        urlStr = "$BASE_URL/$modelId:generateContent",
+                        apiKey = apiKey,
+                        bodyJson = payload.toString(),
+                        readTimeoutMs = 45_000,
+                    )
+                    return extractTextFromCandidateJson(JSONObject(responseBody)).trim()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: GeminiRestException) {
+                    if (e.statusCode in listOf(401, 403)) throw e
+                    if (e.statusCode == 400 && "api key" in e.message.orEmpty().lowercase()) throw e
+                    lastError = e
+                    if (isRetryableStatus(e.statusCode) && attempt < 2) {
+                        attempt++
+                        delay(1200L * (1 shl (attempt - 1)))
+                        continue
+                    }
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt < 1) {
+                        attempt++
+                        delay(1000L)
+                        continue
+                    }
+                    break
+                }
             }
         }
         throw lastError ?: IllegalStateException("Gemini REST request failed.")
+    }
+
+    suspend fun testConnection(
+        apiKey: String,
+        preferredModelId: String,
+    ): String {
+        val contentsArr = JSONArray().put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK.")))
+        )
+        return generateSingleTurnContent(
+            apiKey = apiKey,
+            preferredModelId = preferredModelId,
+            systemInstructionText = "",
+            contentsJson = contentsArr,
+        )
     }
 
     private suspend fun streamSingleModel(
@@ -249,6 +355,10 @@ object GeminiRestClient {
             )
         }
         put("contents", contentsJson)
+        put(
+            "generationConfig",
+            JSONObject().put("maxOutputTokens", 16384),
+        )
     }
 
     private fun extractTextFromCandidateJson(root: JSONObject): String {
