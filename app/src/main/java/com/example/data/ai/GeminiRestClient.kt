@@ -47,48 +47,49 @@ object GeminiRestClient {
         return parts
     }
 
-    fun buildLabeledPleadingsPartArray(
-        plaintiffHeader: String,
-        plaintiffBitmaps: List<Bitmap>,
-        defendantHeader: String,
-        defendantBitmaps: List<Bitmap>,
+    fun buildLabeledCaseEvidencePartArray(
+        sections: List<Triple<String, String, List<Bitmap>>>,
         promptText: String,
     ): JSONArray {
         val parts = JSONArray()
-        if (plaintiffBitmaps.isNotEmpty()) {
-            parts.put(JSONObject().put("text", plaintiffHeader))
-            plaintiffBitmaps.forEachIndexed { idx, bmp ->
-                parts.put(JSONObject().put("text", "[Plaintiff/Appellant Page ${idx + 1}]"))
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                parts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject()
-                            .put("mimeType", "image/jpeg")
-                            .put("data", b64),
+        sections.forEach { (header, itemPrefix, bitmaps) ->
+            if (bitmaps.isNotEmpty()) {
+                parts.put(JSONObject().put("text", header))
+                bitmaps.forEachIndexed { idx, bmp ->
+                    parts.put(JSONObject().put("text", "[$itemPrefix Page ${idx + 1}]"))
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    parts.put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", "image/jpeg")
+                                .put("data", b64),
+                        )
                     )
-                )
+                }
             }
         }
-        if (defendantBitmaps.isNotEmpty()) {
-            parts.put(JSONObject().put("text", defendantHeader))
-            defendantBitmaps.forEachIndexed { idx, bmp ->
-                parts.put(JSONObject().put("text", "[Defendant/Respondent Page ${idx + 1}]"))
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                parts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject()
-                            .put("mimeType", "image/jpeg")
-                            .put("data", b64),
-                    )
-                )
-            }
-        }
+        parts.put(JSONObject().put("text", promptText))
+        return parts
+    }
+
+    fun buildAudioPartArray(
+        promptText: String,
+        audioBytes: ByteArray,
+        mimeType: String,
+    ): JSONArray {
+        val parts = JSONArray()
+        val b64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        parts.put(
+            JSONObject().put(
+                "inlineData",
+                JSONObject()
+                    .put("mimeType", mimeType)
+                    .put("data", b64),
+            )
+        )
         parts.put(JSONObject().put("text", promptText))
         return parts
     }
@@ -300,7 +301,7 @@ object GeminiRestClient {
         val conn = (URL("$BASE_URL/$modelId:streamGenerateContent?alt=sse").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
-            readTimeout = 45_000
+            readTimeout = 90_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "text/event-stream")

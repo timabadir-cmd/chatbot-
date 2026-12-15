@@ -19,6 +19,13 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
+data class AttachedCaseDocument(
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String,
+    val extensionBadge: String,
+)
+
 sealed interface ExtractedDocumentInput {
     val fileName: String
 
@@ -36,18 +43,48 @@ sealed interface ExtractedDocumentInput {
 object DocumentImportHelper {
     private const val TAG = "DocImportHelper"
 
+    fun isImageAttachment(context: Context, uri: Uri): Boolean {
+        val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
+        if (mime.startsWith("image/")) return true
+        val name = resolveDisplayName(context, uri).lowercase(Locale.US)
+        return name.endsWith(".jpg") ||
+            name.endsWith(".jpeg") ||
+            name.endsWith(".png") ||
+            name.endsWith(".webp")
+    }
+
+    fun inspectPickedAttachment(context: Context, uri: Uri): AttachedCaseDocument {
+        val displayName = resolveDisplayName(context, uri)
+        val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
+        val lowerName = displayName.lowercase(Locale.US)
+        val badge = when {
+            lowerName.endsWith(".pdf") || mime == "application/pdf" -> "PDF"
+            lowerName.endsWith(".docx") || mime.contains("wordprocessingml") -> "DOCX"
+            lowerName.endsWith(".txt") || mime.startsWith("text/") -> "TXT"
+            else -> "DOC"
+        }
+        return AttachedCaseDocument(
+            uri = uri,
+            displayName = displayName,
+            mimeType = mime,
+            extensionBadge = badge,
+        )
+    }
+
     suspend fun extractDocuments(
         context: Context,
         uris: List<Uri>,
+        maxPdfPagesPerDoc: Int = 8,
     ): List<ExtractedDocumentInput> = withContext(Dispatchers.IO) {
         uris.mapNotNull { uri ->
-            extractSingleDocument(context, uri)
+            extractSingleDocument(context, uri, maxPdfPagesPerDoc)
         }
     }
 
     private fun extractSingleDocument(
         context: Context,
         uri: Uri,
+        maxPdfPagesPerDoc: Int,
     ): ExtractedDocumentInput? {
         val displayName = resolveDisplayName(context, uri)
         val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
@@ -64,7 +101,7 @@ object DocumentImportHelper {
                 }
 
                 lowerName.endsWith(".pdf") || mime == "application/pdf" -> {
-                    val bitmaps = renderPdfPages(context, uri)
+                    val bitmaps = renderPdfPages(context, uri, maxPages = maxPdfPagesPerDoc)
                     if (bitmaps.isNotEmpty()) {
                         ExtractedDocumentInput.PdfPages(displayName, bitmaps)
                     } else null

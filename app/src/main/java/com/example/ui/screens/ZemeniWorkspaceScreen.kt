@@ -43,13 +43,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +93,7 @@ import androidx.core.net.toUri
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppLanguage
+import com.example.data.model.DraftGrade
 import com.example.data.model.LegalCase
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutUser
@@ -110,15 +118,16 @@ import com.example.ui.theme.ZemeniBorder
 import com.example.ui.theme.ZemeniCyanBorder
 import com.example.ui.theme.ZemeniCyanLight
 import com.example.ui.theme.ZemeniCyanSoft
+import com.example.ui.theme.ZemeniDanger
 import com.example.ui.theme.ZemeniGold
 import com.example.ui.theme.ZemeniGoldBorder
 import com.example.ui.theme.ZemeniGoldLight
 import com.example.ui.theme.ZemeniGoldSoft
+import com.example.ui.theme.ZemeniOnGold
 import com.example.ui.theme.ZemeniSuccess
 import com.example.ui.theme.ZemeniTextMain
 import com.example.ui.theme.ZemeniTextMuted
 import com.example.ui.viewmodel.StreamLoadState
-import com.example.ui.viewmodel.WorkspaceSubView
 import com.example.ui.viewmodel.ZemeniTab
 import com.example.ui.viewmodel.ZemeniViewModel
 import com.example.util.LockedPdfExporter
@@ -128,6 +137,7 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -187,16 +197,18 @@ fun ZemeniWorkspaceScreen(
         }
     }
 
-    // Navigate back cleanly inside Workspace
-    BackHandler(
-        enabled = uiState.selectedTab != ZemeniTab.WORKSPACE ||
-            uiState.workspaceSubView != WorkspaceSubView.DECISION_PREP
-    ) {
-        if (uiState.selectedTab != ZemeniTab.WORKSPACE) {
-            viewModel.selectTab(ZemeniTab.WORKSPACE)
-        } else {
-            viewModel.selectWorkspaceSubView(WorkspaceSubView.DECISION_PREP)
-        }
+    // Live counts for menu badges and style learning label
+    val styleExemplarCount = remember(styleDocs, cases) {
+        styleDocs.count { it.styleReference } +
+            cases.count { it.draftGradeEnum() == DraftGrade.EXCELLENT && it.draft.isNotBlank() }
+    }
+    val archiveRecordsCount = remember(styleDocs, cases) {
+        styleDocs.size + cases.count { it.archived }
+    }
+
+    // Navigate back cleanly to Workspace root tab
+    BackHandler(enabled = uiState.selectedTab != ZemeniTab.WORKSPACE) {
+        viewModel.selectTab(ZemeniTab.WORKSPACE)
     }
 
     // Surface errors and snackbars
@@ -313,6 +325,49 @@ fun ZemeniWorkspaceScreen(
         viewModel.addDefendantImages(uris)
     }
 
+    val witnessPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(15)
+    ) { uris ->
+        viewModel.addWitnessImages(uris)
+    }
+
+    val plaintiffDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.addPlaintiffAttachments(context, uris)
+    }
+
+    val defendantDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.addDefendantAttachments(context, uris)
+    }
+
+    val witnessDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.addWitnessAttachments(context, uris)
+    }
+
+    val audioFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.transcribeAudioUri(context, uri)
+        }
+    }
+
+    val supportedCaseUploadMimeTypes = remember {
+        arrayOf(
+            "text/plain",
+            "text/markdown",
+            "text/*",
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/*",
+        )
+    }
+
     // Document Upload for Archives & Style Docs (SAF: .txt, .docx, .pdf)
     var pendingUploadCaseType by remember(strings.defaultCaseCategory) {
         mutableStateOf(strings.defaultCaseCategory)
@@ -420,6 +475,25 @@ fun ZemeniWorkspaceScreen(
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            floatingActionButton = {
+                if (uiState.selectedTab == ZemeniTab.WORKSPACE && !uiState.isPasscodeLocked) {
+                    FloatingActionButton(
+                        onClick = ::onToggleVoice,
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = if (isRecording) ZemeniDanger else Color(0xFF34D399),
+                        contentColor = ZemeniOnGold,
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .testTag("workspace_voice_fab"),
+                    ) {
+                        Icon(
+                            imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
+                            contentDescription = if (isRecording) strings.stopSpeakingBtn else strings.speakNowBtn,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
         ) { innerPadding ->
             Column(
@@ -490,109 +564,153 @@ fun ZemeniWorkspaceScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            // STRICTLY 2 NAVIGATION MENUS + SUB-PILL TOGGLE FOR WORKSPACE
+                            // 3-CARD TOP MENU BAR (Screenshots 2 & 3)
                             ZemeniTabStrip(
                                 strings = strings,
                                 selectedTab = uiState.selectedTab,
-                                workspaceSubView = uiState.workspaceSubView,
+                                chatCount = messages.size,
+                                archiveCount = archiveRecordsCount,
+                                hasPinLock = uiState.devicePasscode.isNotBlank(),
                                 onSelectTab = viewModel::selectTab,
-                                onSelectSubView = viewModel::selectWorkspaceSubView,
                             )
 
                             // ACTIVE PANEL
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 when (uiState.selectedTab) {
-                                    ZemeniTab.WORKSPACE -> {
-                                        when (uiState.workspaceSubView) {
-                                            WorkspaceSubView.DECISION_PREP -> DecisionWorkspacePanel(
-                                                strings = strings,
-                                                activeCaseId = uiState.activeCaseId,
-                                                meta = viewModel.activeCaseMeta(),
-                                                plaintiffPleadings = uiState.plaintiffPleadingsInput,
-                                                defendantPleadings = uiState.defendantPleadingsInput,
-                                                plaintiffImages = uiState.plaintiffPendingImages,
-                                                defendantImages = uiState.defendantPendingImages,
-                                                summaryText = uiState.summaryDraft,
-                                                draftText = uiState.draftEditorText,
-                                                draftGrade = uiState.selectedDraftGrade,
-                                                refineInput = uiState.refineInput,
-                                                refineTurns = uiState.draftRefineTurnsByCase[uiState.activeCaseId].orEmpty(),
-                                                isGenerating = uiState.isGenerating && uiState.generatingTarget == ZemeniTab.WORKSPACE,
-                                                twoStepStage = uiState.twoStepStage,
-                                                isSpeaking = isSpeaking,
-                                                onMetaChange = viewModel::updateActiveCaseMeta,
-                                                onPlaintiffPleadingsChange = viewModel::onPlaintiffPleadingsChange,
-                                                onDefendantPleadingsChange = viewModel::onDefendantPleadingsChange,
-                                                onPickPlaintiffPhotos = {
-                                                    plaintiffPhotoPicker.launch(
-                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
-                                                },
-                                                onRemovePlaintiffPhoto = viewModel::removePlaintiffImage,
-                                                onPickDefendantPhotos = {
-                                                    defendantPhotoPicker.launch(
-                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
-                                                },
-                                                onRemoveDefendantPhoto = viewModel::removeDefendantImage,
-                                                onPrepareTwoStepDecision = {
-                                                    viewModel.prepareTwoStepDecisionAndIssues(context)
-                                                },
-                                                onSummaryChange = viewModel::onSummaryDraftChange,
-                                                onSaveSummary = viewModel::saveSummary,
-                                                onDraftTextChange = viewModel::onDraftEditorChange,
-                                                onDraftGradeChange = viewModel::onDraftGradeChange,
-                                                onRefineInputChange = viewModel::onRefineInputChange,
-                                                onRefineDraft = viewModel::refineDraftWithAi,
-                                                onSpeakDraft = {
-                                                    toggleSpeak(uiState.draftEditorText, strings.voiceDraftSourceTitle)
-                                                },
-                                                onCopyDraft = { copyToClipboard(uiState.draftEditorText) },
-                                                onExportTxt = {
-                                                    pendingExportContent = viewModel.buildDraftTxtExport()
-                                                    createExportDocLauncher.launch("zemeni_draft.txt")
-                                                },
-                                                onExportLockedPdf = {
-                                                    pendingPdfPayload = viewModel.buildCurrentDraftPdfPayload()
-                                                    createPdfLauncher.launch("zemeni_locked_draft.pdf")
-                                                },
-                                                onOpenWordSheet = {
-                                                    wordSheetDoc = (activeCase?.title ?: strings.draftCardTitle) to uiState.draftEditorText
-                                                },
-                                                onSaveDraft = viewModel::saveDraft,
+                                    ZemeniTab.WORKSPACE -> DecisionWorkspacePanel(
+                                        strings = strings,
+                                        language = uiState.language,
+                                        activeCaseId = uiState.activeCaseId,
+                                        meta = viewModel.activeCaseMeta(),
+                                        styleExemplarCount = styleExemplarCount,
+                                        plaintiffPleadings = uiState.plaintiffPleadingsInput,
+                                        defendantPleadings = uiState.defendantPleadingsInput,
+                                        witnessNotes = uiState.witnessNotesInput,
+                                        plaintiffImages = uiState.plaintiffPendingImages,
+                                        defendantImages = uiState.defendantPendingImages,
+                                        witnessImages = uiState.witnessPendingImages,
+                                        plaintiffDocs = uiState.plaintiffPendingDocs,
+                                        defendantDocs = uiState.defendantPendingDocs,
+                                        witnessDocs = uiState.witnessPendingDocs,
+                                        voiceDictationTarget = uiState.voiceDictationTarget,
+                                        isRecording = isRecording,
+                                        isTranscribingAudio = uiState.isTranscribingAudio,
+                                        isAssessingReadiness = uiState.isAssessingReadiness,
+                                        caseReadiness = uiState.caseReadiness,
+                                        draftText = uiState.draftEditorText,
+                                        draftGrade = uiState.selectedDraftGrade,
+                                        isCaseArchived = activeCase?.archived == true,
+                                        refineInput = uiState.refineInput,
+                                        refineTurns = uiState.draftRefineTurnsByCase[uiState.activeCaseId].orEmpty(),
+                                        isGenerating = uiState.isGenerating && uiState.generatingTarget == ZemeniTab.WORKSPACE,
+                                        isDirectDecisionGenerating = uiState.isDirectDecisionGenerating,
+                                        isSpeaking = isSpeaking,
+                                        onNewCaseClick = { showNewCaseDialog = true },
+                                        onMetaChange = viewModel::updateActiveCaseMeta,
+                                        onVoiceTargetChange = viewModel::setVoiceDictationTarget,
+                                        onToggleVoice = ::onToggleVoice,
+                                        onPickAudioFile = {
+                                            audioFilePicker.launch(arrayOf("audio/*"))
+                                        },
+                                        onPlaintiffPleadingsChange = viewModel::onPlaintiffPleadingsChange,
+                                        onDefendantPleadingsChange = viewModel::onDefendantPleadingsChange,
+                                        onWitnessNotesChange = viewModel::onWitnessNotesChange,
+                                        onPickPlaintiffPhotos = {
+                                            plaintiffPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
+                                        },
+                                        onPickPlaintiffDocs = {
+                                            plaintiffDocPicker.launch(supportedCaseUploadMimeTypes)
+                                        },
+                                        onRemovePlaintiffPhoto = viewModel::removePlaintiffImage,
+                                        onRemovePlaintiffDoc = viewModel::removePlaintiffDoc,
+                                        onPickDefendantPhotos = {
+                                            defendantPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        onPickDefendantDocs = {
+                                            defendantDocPicker.launch(supportedCaseUploadMimeTypes)
+                                        },
+                                        onRemoveDefendantPhoto = viewModel::removeDefendantImage,
+                                        onRemoveDefendantDoc = viewModel::removeDefendantDoc,
+                                        onPickWitnessPhotos = {
+                                            witnessPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        onPickWitnessDocs = {
+                                            witnessDocPicker.launch(supportedCaseUploadMimeTypes)
+                                        },
+                                        onRemoveWitnessPhoto = viewModel::removeWitnessImage,
+                                        onRemoveWitnessDoc = viewModel::removeWitnessDoc,
+                                        onAssessReadiness = {
+                                            viewModel.assessCaseReadiness(context)
+                                        },
+                                        onPrepareDirectDecision = {
+                                            viewModel.prepareDirectDecision(context)
+                                        },
+                                        onDraftTextChange = viewModel::onDraftEditorChange,
+                                        onDraftGradeChange = viewModel::onDraftGradeChange,
+                                        onSaveExcellentToArchives = viewModel::saveExcellentDraftToArchives,
+                                        onRefineInputChange = viewModel::onRefineInputChange,
+                                        onRefineDraft = viewModel::refineDraftWithAi,
+                                        onSpeakDraft = {
+                                            toggleSpeak(uiState.draftEditorText, strings.voiceDraftSourceTitle)
+                                        },
+                                        onCopyDraft = { copyToClipboard(uiState.draftEditorText) },
+                                        onExportTxt = {
+                                            pendingExportContent = viewModel.buildDraftTxtExport()
+                                            createExportDocLauncher.launch("zemeni_draft.txt")
+                                        },
+                                        onExportLockedPdf = {
+                                            pendingPdfPayload = viewModel.buildCurrentDraftPdfPayload()
+                                            createPdfLauncher.launch("zemeni_locked_draft.pdf")
+                                        },
+                                        onOpenWordSheet = {
+                                            wordSheetDoc = (activeCase?.title ?: strings.draftCardTitle) to uiState.draftEditorText
+                                        },
+                                        onSaveDraft = viewModel::saveDraft,
+                                        onOpenFullChat = { prompt ->
+                                            if (!prompt.isNullOrBlank()) {
+                                                viewModel.selectTab(ZemeniTab.CHAT)
+                                                viewModel.sendChatMessage(context, overridePrompt = prompt)
+                                            } else {
+                                                viewModel.selectTab(ZemeniTab.CHAT)
+                                            }
+                                        },
+                                    )
 
-                                            WorkspaceSubView.DISCUSSION -> ChatPanel(
-                                                strings = strings,
-                                                messages = messages,
-                                                chatInput = uiState.chatInput,
-                                                pendingImages = uiState.chatPendingImages,
-                                                isGenerating = uiState.isGenerating && uiState.generatingTarget == ZemeniTab.WORKSPACE,
-                                                streamingText = uiState.streamingChatText,
-                                                isRecording = isRecording,
-                                                isSpeaking = isSpeaking,
-                                                onChatInputChange = viewModel::onChatInputChange,
-                                                onPickPhotos = {
-                                                    chatPhotoPicker.launch(
-                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
-                                                },
-                                                onRemovePhoto = viewModel::removeChatImage,
-                                                onToggleVoice = ::onToggleVoice,
-                                                onSend = { viewModel.sendChatMessage(context) },
-                                                onQuickPrompt = { prompt ->
-                                                    viewModel.sendChatMessage(context, overridePrompt = prompt)
-                                                },
-                                                onSpeakText = { text ->
-                                                    toggleSpeak(text, strings.voiceChatSourceTitle)
-                                                },
-                                                onSendToSummary = viewModel::sendTextToSummary,
-                                                onSendToDraft = viewModel::sendTextToDraft,
-                                                onCopyText = ::copyToClipboard,
-                                                onOpenLegalSearch = { showLegalSearchDialog = true },
+                                    ZemeniTab.CHAT -> ChatPanel(
+                                        strings = strings,
+                                        messages = messages,
+                                        chatInput = uiState.chatInput,
+                                        pendingImages = uiState.chatPendingImages,
+                                        isGenerating = uiState.isGenerating && uiState.generatingTarget == ZemeniTab.CHAT,
+                                        streamingText = uiState.streamingChatText,
+                                        isRecording = isRecording,
+                                        isSpeaking = isSpeaking,
+                                        onChatInputChange = viewModel::onChatInputChange,
+                                        onPickPhotos = {
+                                            chatPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
-                                        }
-                                    }
+                                        },
+                                        onRemovePhoto = viewModel::removeChatImage,
+                                        onToggleVoice = ::onToggleVoice,
+                                        onSend = { viewModel.sendChatMessage(context) },
+                                        onQuickPrompt = { prompt ->
+                                            viewModel.sendChatMessage(context, overridePrompt = prompt)
+                                        },
+                                        onSpeakText = { text ->
+                                            toggleSpeak(text, strings.voiceChatSourceTitle)
+                                        },
+                                        onSendToSummary = viewModel::sendTextToSummary,
+                                        onSendToDraft = viewModel::sendTextToDraft,
+                                        onCopyText = ::copyToClipboard,
+                                        onOpenLegalSearch = { showLegalSearchDialog = true },
+                                    )
 
                                     ZemeniTab.ARCHIVES -> ArchivesPanel(
                                         strings = strings,
@@ -627,7 +745,7 @@ fun ZemeniWorkspaceScreen(
                                         },
                                         onSelectCase = { caseId ->
                                             viewModel.selectCase(caseId)
-                                            viewModel.selectWorkspaceSubView(WorkspaceSubView.DECISION_PREP)
+                                            viewModel.selectTab(ZemeniTab.WORKSPACE)
                                         },
                                         styleGuideText = uiState.styleGuideText,
                                         onStyleGuideChange = viewModel::onStyleGuideChange,
@@ -1095,109 +1213,90 @@ private fun ZemeniHeaderBar(
 private fun ZemeniTabStrip(
     strings: ZemeniStrings,
     selectedTab: ZemeniTab,
-    workspaceSubView: WorkspaceSubView,
+    chatCount: Int,
+    archiveCount: Int,
+    hasPinLock: Boolean,
     onSelectTab: (ZemeniTab) -> Unit,
-    onSelectSubView: (WorkspaceSubView) -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Strictly 2 Primary Menus: (1) መዝገብ እና ውይይት  (2) Archives (ማህደር)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = ZemeniBgHeader.copy(alpha = 0.92f),
-            border = BorderStroke(1.dp, ZemeniBorder),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf(
-                    ZemeniTab.WORKSPACE to strings.navWorkspaceMenu,
-                    ZemeniTab.ARCHIVES to strings.navArchivesMenu,
-                ).forEach { (tab, label) ->
-                    val active = tab == selectedTab
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(tab) }
-                            .testTag("tab_${tab.name.lowercase()}"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (active) ZemeniGoldSoft else Color.Transparent,
-                        border = if (active) BorderStroke(1.dp, ZemeniGoldBorder) else null,
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) ZemeniGoldLight else ZemeniTextMuted,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        val chatSubtitle = String.format(Locale.getDefault(), strings.navChatSubtitleFormat, chatCount)
+        val archiveSubtitle = String.format(Locale.getDefault(), strings.navArchivesSubtitleFormat, archiveCount)
 
-        // Sub-view toggle inside Workspace (Decision Prep vs Legal Consultation Chat)
-        if (selectedTab == ZemeniTab.WORKSPACE) {
+        listOf(
+            Triple(ZemeniTab.WORKSPACE, strings.navWorkspaceMenu, strings.navWorkspaceSubtitle),
+            Triple(ZemeniTab.CHAT, strings.navChatMenu, chatSubtitle),
+            Triple(ZemeniTab.ARCHIVES, strings.navArchivesMenu, archiveSubtitle),
+        ).forEach { (tab, title, subtitle) ->
+            val active = tab == selectedTab
+            val icon = when (tab) {
+                ZemeniTab.WORKSPACE -> Icons.Filled.Gavel
+                ZemeniTab.CHAT -> Icons.AutoMirrored.Filled.Chat
+                ZemeniTab.ARCHIVES -> Icons.Filled.Archive
+            }
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 58.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelectTab(tab) }
+                    .testTag("tab_${tab.name.lowercase()}"),
                 shape = RoundedCornerShape(14.dp),
-                color = ZemeniBgSurface.copy(alpha = 0.90f),
-                border = BorderStroke(1.dp, ZemeniCyanBorder.copy(alpha = 0.55f)),
+                color = if (active) ZemeniGoldSoft else ZemeniBgHeader.copy(alpha = 0.90f),
+                border = BorderStroke(
+                    width = if (active) 1.5.dp else 1.dp,
+                    color = if (active) ZemeniGold else ZemeniBorder,
+                ),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(
-                        WorkspaceSubView.DECISION_PREP to strings.workspaceDecisionPrepSubtab,
-                        WorkspaceSubView.DISCUSSION to strings.workspaceChatSubtab,
-                    ).forEach { (sub, label) ->
-                        val active = sub == workspaceSubView
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectSubView(sub) }
-                                .testTag("subtab_${sub.name.lowercase()}"),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) ZemeniCyanSoft else Color.Transparent,
-                            border = if (active) BorderStroke(1.dp, ZemeniCyanBorder) else null,
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = if (active) ZemeniGoldLight else ZemeniTextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) ZemeniCyanLight else ZemeniTextMuted,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) ZemeniGoldLight else ZemeniTextMain,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (tab == ZemeniTab.ARCHIVES && hasPinLock) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = strings.passcodeActiveBadge,
+                                    tint = ZemeniGoldLight,
+                                    modifier = Modifier.size(12.dp),
                                 )
                             }
                         }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZemeniTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

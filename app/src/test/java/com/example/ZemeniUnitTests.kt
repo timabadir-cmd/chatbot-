@@ -37,21 +37,37 @@ class ZemeniUnitTests {
     }
 
     @Test
-    fun navigationAndJudicialStrings_defineTwoMenusAndDeepDecisionLabels() {
-        assertEquals(listOf(ZemeniTab.WORKSPACE, ZemeniTab.ARCHIVES), ZemeniTab.entries)
+    fun navigationAndJudicialStrings_defineThreeMenusAndScreenshotLabels() {
+        assertEquals(listOf(ZemeniTab.WORKSPACE, ZemeniTab.CHAT, ZemeniTab.ARCHIVES), ZemeniTab.entries)
 
         val am = ZemeniI18n.get(AppLanguage.AMHARIC)
-        assertEquals("መዝገብ እና ውይይት", am.navWorkspaceMenu)
-        assertEquals("Archives (ማህደር)", am.navArchivesMenu)
-        assertEquals("ውሳኔ/ብይን ረቂቅ እና ጭብጥ አዘጋጅ", am.prepareDecisionAndIssuesBtn)
+        assertEquals("መዝገብ እና ረቂቅ", am.navWorkspaceMenu)
+        assertEquals("ወዳጄ Gemini", am.navChatMenu)
+        assertEquals("ማህደር (Archives)", am.navArchivesMenu)
+        assertEquals("ውሳኔ ወይም ብይን በቀጥታ አዘጋጅ", am.prepareDirectDecisionBtn)
+        assertTrue(am.newCasePillBtn.isNotBlank())
+        assertTrue(am.quickAddJudgesLabel.isNotBlank())
+        assertTrue(am.voiceDictationTitle.isNotBlank())
+        assertTrue(am.readinessSectionTitle.isNotBlank())
+        assertTrue(am.assistantCardTitle.isNotBlank())
+        assertTrue(am.witnessDocsTitle.isNotBlank())
+        assertTrue(am.selectDocumentsBtn.isNotBlank())
+        assertTrue(am.directDecisionGeneratingNotice.isNotBlank())
         assertTrue(am.testConnectionButton.isNotBlank())
         assertTrue(am.syncOnlineLabel.isNotBlank())
         assertTrue(am.passcodeTitle.isNotBlank())
 
         val en = ZemeniI18n.get(AppLanguage.ENGLISH)
-        assertEquals("Case Workspace & Chat", en.navWorkspaceMenu)
-        assertEquals("Archives & Style", en.navArchivesMenu)
-        assertEquals("ውሳኔ/ብይን ረቂቅ እና ጭብጥ አዘጋጅ", en.prepareDecisionAndIssuesBtn)
+        assertEquals("Case & Draft", en.navWorkspaceMenu)
+        assertEquals("Zemeni Gemini", en.navChatMenu)
+        assertEquals("Archives", en.navArchivesMenu)
+        assertEquals("ውሳኔ ወይም ብይን በቀጥታ አዘጋጅ", en.prepareDirectDecisionBtn)
+        assertTrue(en.readinessSectionTitle.isNotBlank())
+        assertTrue(en.voiceDictationTitle.isNotBlank())
+        assertTrue(en.assistantCardTitle.isNotBlank())
+        assertTrue(en.witnessDocsTitle.isNotBlank())
+        assertTrue(en.selectDocumentsBtn.isNotBlank())
+        assertTrue(en.directDecisionGeneratingNotice.isNotBlank())
     }
 
     @Test
@@ -214,5 +230,11 @@ class ZemeniUnitTests {
         assertTrue(en.switchAccountButton.isNotBlank())
         assertTrue(en.geminiApiKeyLabel.isNotBlank())
         assertTrue(en.voiceEnterApiKeyBtn.isNotBlank())
+        assertEquals("ወደ መዝገብ ቤት አስቀምጥ", am.saveToArchiveMenuBtn)
+        assertTrue(am.savedToArchivesSuccessNotice.isNotBlank())
+        assertTrue(am.savedToArchivesBadge.isNotBlank())
+        assertTrue(en.saveToArchiveMenuBtn.isNotBlank())
+        assertTrue(en.savedToArchivesSuccessNotice.isNotBlank())
+        assertTrue(en.savedToArchivesBadge.isNotBlank())
     }
 }

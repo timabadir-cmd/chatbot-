@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -220,12 +221,14 @@ fun DraftPanel(
     draftType: DraftType,
     draftGrade: DraftGrade,
     draftText: String,
+    isCaseArchived: Boolean = false,
     refineInput: String,
     refineTurns: List<DraftRefineTurn>,
     isGenerating: Boolean,
     isSpeaking: Boolean,
     onDraftTypeChange: (DraftType) -> Unit,
     onDraftGradeChange: (DraftGrade) -> Unit,
+    onSaveExcellentToArchives: () -> Unit = {},
     onDraftTextChange: (String) -> Unit,
     onRefineInputChange: (String) -> Unit,
     onRefineDraft: (String?) -> Unit,
@@ -376,6 +379,15 @@ fun DraftPanel(
                         onClick = onSaveDraft,
                         modifier = Modifier.testTag("save_draft_btn"),
                     )
+                    if (draftGrade == DraftGrade.EXCELLENT && draftText.isNotBlank()) {
+                        GoldActionButton(
+                            icon = Icons.Filled.Archive,
+                            label = strings.saveToArchiveMenuBtn,
+                            isLoading = false,
+                            onClick = onSaveExcellentToArchives,
+                            modifier = Modifier.testTag("toolbar_save_excellent_to_archives_btn"),
+                        )
+                    }
                 }
 
                 NoticeBanner(text = strings.draftNotice)
@@ -493,6 +505,36 @@ fun DraftPanel(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (draftGrade == DraftGrade.EXCELLENT) ZemeniSuccess else ZemeniTextMuted,
                         )
+                        if (draftGrade == DraftGrade.EXCELLENT) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GoldActionButton(
+                                    icon = Icons.Filled.Archive,
+                                    label = strings.saveToArchiveMenuBtn,
+                                    isLoading = false,
+                                    onClick = onSaveExcellentToArchives,
+                                    modifier = Modifier.testTag("save_excellent_to_archives_btn"),
+                                )
+                                if (isCaseArchived) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = ZemeniSuccess.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, ZemeniSuccess.copy(alpha = 0.5f)),
+                                    ) {
+                                        Text(
+                                            text = strings.savedToArchivesBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ZemeniSuccess,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

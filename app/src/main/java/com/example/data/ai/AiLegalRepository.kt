@@ -11,6 +11,7 @@ import com.example.data.model.CaseJudicialMeta
 import com.example.data.model.ChatMessage
 import com.example.data.model.DraftGrade
 import com.example.data.model.DraftType
+import com.example.data.model.JudicialTemplateType
 import com.example.data.model.LegalCase
 import com.example.data.model.MessageRole
 import com.example.data.model.StyleDoc
@@ -38,8 +39,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AiLegalRepo"
-private const val PRIMARY_TIMEOUT_MS = 45_000L
-private const val FALLBACK_TIMEOUT_MS = 55_000L
+private const val PRIMARY_TIMEOUT_MS = 75_000L
+private const val FALLBACK_TIMEOUT_MS = 85_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -53,6 +54,13 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "rate limit",
     "too many requests",
     "deadline exceeded",
+)
+
+data class CaseReadinessAssessment(
+    val score: Int,
+    val suggestedTemplate: JudicialTemplateType,
+    val summaryNote: String,
+    val missingItems: List<String>,
 )
 
 class AiLegalRepository {
@@ -478,106 +486,7 @@ class AiLegalRepository {
         }
     }
 
-    suspend fun step1DeepCaseExtraction(
-        preferredModel: ZemeniModelOption,
-        language: AppLanguage,
-        courtName: String,
-        activeCase: LegalCase?,
-        meta: CaseJudicialMeta,
-        styleGuide: String,
-        plaintiffText: String,
-        defendantText: String,
-        plaintiffBitmaps: List<Bitmap>,
-        defendantBitmaps: List<Bitmap>,
-        existingSummary: String,
-        customApiKey: String = "",
-        onChunk: (String) -> Unit,
-    ): String {
-        val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
-        val judgesFormatted = meta.judges.filter { it.isNotBlank() }.ifEmpty { listOf(JudicialTemplates.DEFAULT_JUDGE) }.joinToString("፣ ")
-        val promptText = """
-            STEP 1 OF 2 — DEEP CASE EXTRACTION & ISSUE FRAMING (ጥልቅ የመዝገብ ንባብ እና የጭብጥ ቀረጻ)
-            Case Type / Template: ${meta.templateType.amharicLabel} (${meta.templateType.englishLabel})
-            Docket / File No (የመ/ቁ): ${meta.fileNumber.ifBlank { activeCase?.title.orEmpty() }}
-            Date (ቀን): ${meta.ethiopianDate.ifBlank { "[ከመዝገቡ]" }}
-            Judge(s) (ዳኛ/ዳኞች): $judgesFormatted
-            Judge's Preliminary Direction / Notes (የዳኛው የግል የዳኝነት አቋም):
-            ${meta.judgeDirection.ifBlank { "(none specified)" }}
-
-            INSTRUCTIONS FOR STEP 1:
-            1. Carefully read EVERY page of the uploaded Plaintiff/Appellant Claim photos and Defendant/Respondent Defense photos, plus any pasted text below.
-            2. Extract the complete factual chronology, exact Ethiopian/Gregorian dates, contract/receipt/reference numbers, full names of parties & advocates, exact monetary amounts, and relief sought.
-            3. List EVERY piece of documentary and testimonial evidence relied upon by each party.
-            4. Identify all procedural/preliminary objections (e.g., Civil Procedure Code Art. 244, jurisdiction, limitation, res judicata) and substantive defenses.
-            5. Frame clear, numbered legal and factual issues (የተያዙ ጭብጦች) ready for Step 2 judicial determination.
-
-            Existing Notes / Prior Summary:
-            ${existingSummary.take(4000).ifBlank { "(none)" }}
-
-            Plaintiff / Appellant Pasted Text:
-            ${plaintiffText.take(12000).ifBlank { "(see uploaded Plaintiff Claim photos)" }}
-
-            Defendant / Respondent Pasted Text:
-            ${defendantText.take(12000).ifBlank { "(see uploaded Defendant Defense photos)" }}
-
-            Respond in ${language.aiLanguageName} with clear structured headings.
-        """.trimIndent()
-
-        val cleanKey = customApiKey.trim()
-        if (cleanKey.isNotEmpty()) {
-            val parts = GeminiRestClient.buildLabeledPleadingsPartArray(
-                plaintiffHeader = "=== (A) የከሳሽ / ይግባኝ ባይ ክስ ፎቶዎች (PLAINTIFF / APPELLANT CLAIM PHOTOS) ===",
-                plaintiffBitmaps = plaintiffBitmaps,
-                defendantHeader = "=== (B) የተከሳሽ / መልስ ሰጪ መልስ ፎቶዎች (DEFENDANT / RESPONDENT DEFENSE PHOTOS) ===",
-                defendantBitmaps = defendantBitmaps,
-                promptText = promptText,
-            )
-            val contentsArr = JSONArray().put(
-                JSONObject()
-                    .put("role", "user")
-                    .put("parts", parts)
-            )
-            return GeminiRestClient.streamGenerateContent(
-                apiKey = cleanKey,
-                preferredModelId = preferredModel.modelId,
-                systemInstructionText = systemPrompt,
-                contentsJson = contentsArr,
-                onChunk = onChunk,
-            )
-        }
-
-        val promptContent = content {
-            if (plaintiffBitmaps.isNotEmpty()) {
-                text("=== (A) የከሳሽ / ይግባኝ ባይ ክስ ፎቶዎች (PLAINTIFF CLAIM PHOTOS) ===")
-                plaintiffBitmaps.forEachIndexed { idx, bmp ->
-                    text("[Plaintiff Page ${idx + 1}]")
-                    image(bmp)
-                }
-            }
-            if (defendantBitmaps.isNotEmpty()) {
-                text("=== (B) የተከሳሽ / መልስ ሰጪ መልስ ፎቶዎች (DEFENDANT DEFENSE PHOTOS) ===")
-                defendantBitmaps.forEachIndexed { idx, bmp ->
-                    text("[Defendant Page ${idx + 1}]")
-                    image(bmp)
-                }
-            }
-            text(promptText)
-        }
-
-        return runWithFallback(preferredModel, systemPrompt) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString()
-        }
-    }
-
-    suspend fun step2DeepJudgmentDrafting(
+    suspend fun generateDirectJudicialDecision(
         preferredModel: ZemeniModelOption,
         language: AppLanguage,
         courtName: String,
@@ -586,7 +495,16 @@ class AiLegalRepository {
         styleGuide: String,
         styleRefs: List<StyleDoc>,
         excellentCases: List<LegalCase>,
-        step1Extraction: String,
+        plaintiffText: String,
+        defendantText: String,
+        witnessNotesText: String,
+        extractedPlaintiffDocText: String,
+        extractedDefendantDocText: String,
+        extractedWitnessDocText: String,
+        plaintiffBitmaps: List<Bitmap>,
+        defendantBitmaps: List<Bitmap>,
+        witnessBitmaps: List<Bitmap>,
+        existingSummary: String,
         recentMessages: List<ChatMessage>,
         customApiKey: String = "",
         onChunk: (String) -> Unit,
@@ -609,29 +527,97 @@ class AiLegalRepository {
             "${it.role}: ${it.text.take(800)}"
         }
 
+        val combinedPlaintiffText = buildString {
+            if (plaintiffText.isNotBlank()) appendLine(plaintiffText.trim())
+            if (extractedPlaintiffDocText.isNotBlank()) {
+                if (isNotEmpty()) appendLine()
+                appendLine("[Uploaded Plaintiff/Appellant Documents Text]")
+                appendLine(extractedPlaintiffDocText.trim())
+            }
+        }.trim()
+
+        val combinedDefendantText = buildString {
+            if (defendantText.isNotBlank()) appendLine(defendantText.trim())
+            if (extractedDefendantDocText.isNotBlank()) {
+                if (isNotEmpty()) appendLine()
+                appendLine("[Uploaded Defendant/Respondent Documents Text]")
+                appendLine(extractedDefendantDocText.trim())
+            }
+        }.trim()
+
+        val combinedWitnessText = buildString {
+            if (witnessNotesText.isNotBlank()) appendLine(witnessNotesText.trim())
+            if (extractedWitnessDocText.isNotBlank()) {
+                if (isNotEmpty()) appendLine()
+                appendLine("[Uploaded Witness Statements & Court Exhibits Text]")
+                appendLine(extractedWitnessDocText.trim())
+            }
+        }.trim()
+
         val promptText = """
-            STEP 2 OF 2 — DEEP LEGAL ANALYSIS & FULL JUDICIAL DRAFTING (ጥልቅ የሕግ ምርመራ እና ሙሉ የፍርድ/ብይን ረቂቅ)
+            DIRECT SINGLE-PASS JUDICIAL DECISION ENGINE (በአንድ ጊዜ ሙሉ ውሳኔ ወይም ብይን ዝግጅት):
 
             $templateDirective
 
             JUDGE'S PRELIMINARY DIRECTION / REASONING (የዳኛው የግል የዳኝነት አቋም - MUST BE RESPECTED AND DEVELOPED WITH RIGOR):
-            ${meta.judgeDirection.ifBlank { "(none specified — evaluate impartially based strictly on record facts, evidence, and Ethiopian law)" }}
+            ${meta.judgeDirection.ifBlank { "(none specified — evaluate impartially based strictly on record facts, evidence, witness testimony, and Ethiopian law)" }}
 
-            STEP 1 DEEP RECORD EXTRACTION & FRAMED ISSUES:
-            ${step1Extraction.take(20000)}
+            CRITICAL DIRECTIVE FOR THIS SINGLE-PASS GENERATION:
+            1. Read ALL attached Plaintiff/Appellant photos & documents, ALL Defendant/Respondent photos & documents, AND ALL Witness Statements / Court Exhibits photos & documents carefully.
+            2. Strictly match the tone, phrasing, headings, and structure learned from the User's Learned Writing Style Blueprint, Archive Style References, and Excellent-graded past cases in system instructions.
+            3. Inside the generated decision/ruling itself:
+               - Write a concise, accurate, faithful summary of the Plaintiff's/Appellant's claim and the Defendant's/Respondent's defense (plus material witness testimony and documentary exhibits) without unnecessary repetition.
+               - Frame the exact legal and factual issues (የተያዙ ጭብጦች) required to resolve the dispute on your own.
+               - Conduct deep, multi-paragraph legal and evidentiary analysis (ምርመራና የሕግ ትንታኔ) for every framed issue under Ethiopian law (Civil Code, Civil Procedure Code, relevant proclamations, and Cassation binding precedents), weighing documentary and witness evidence carefully.
+               - Deliver clear, numbered operative orders (ውሳኔ / ትዕዛዝ) and the exact closing formula without any markdown code fences or meta commentary.
 
-            ADDITIONAL DISCUSSION NOTES:
+            RECORD INPUTS (TEXT & EXTRACTED DOCUMENTS):
+            - Plaintiff / Appellant Pleadings & Documents:
+            ${combinedPlaintiffText.take(14000).ifBlank { "(see attached Plaintiff/Appellant photos or PDF pages)" }}
+
+            - Defendant / Respondent Defense & Documents:
+            ${combinedDefendantText.take(14000).ifBlank { "(see attached Defendant/Respondent photos or PDF pages)" }}
+
+            - Witness Statements & Other Court-Filed Documents:
+            ${combinedWitnessText.take(12000).ifBlank { "(none textually — see attached Witness/Court document photos or PDF pages if provided)" }}
+
+            - Prior Case Notes / Existing Context:
+            ${existingSummary.take(4000).ifBlank { "(none)" }}
+
+            - Recent Judicial Consultation Notes:
             ${chatContext.ifBlank { "(none)" }}
 
-            Produce the complete, formal, un-abbreviated judicial decision/ruling now without markdown code fences.
+            Produce the complete, formal, court-ready judicial decision or ruling directly now.
         """.trimIndent()
+
+        val labeledSections = listOf(
+            Triple(
+                "=== (A) የከሳሽ / ይግባኝ ባይ ክስ (PLAINTIFF / APPELLANT CLAIM PHOTOS & PDF PAGES) ===",
+                "Plaintiff/Appellant",
+                plaintiffBitmaps,
+            ),
+            Triple(
+                "=== (B) የተከሳሽ / መልስ ሰጪ መልስ (DEFENDANT / RESPONDENT DEFENSE PHOTOS & PDF PAGES) ===",
+                "Defendant/Respondent",
+                defendantBitmaps,
+            ),
+            Triple(
+                "=== (C) የምስክሮች ቃል እና ሌሎች የችሎት ሰነዶች (WITNESS STATEMENTS & COURT EXHIBITS) ===",
+                "Witness/CourtDoc",
+                witnessBitmaps,
+            ),
+        )
 
         val cleanKey = customApiKey.trim()
         if (cleanKey.isNotEmpty()) {
+            val parts = GeminiRestClient.buildLabeledCaseEvidencePartArray(
+                sections = labeledSections,
+                promptText = promptText,
+            )
             val contentsArr = JSONArray().put(
                 JSONObject()
                     .put("role", "user")
-                    .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+                    .put("parts", parts)
             )
             return GeminiRestClient.streamGenerateContent(
                 apiKey = cleanKey,
@@ -642,9 +628,22 @@ class AiLegalRepository {
             )
         }
 
+        val promptContent = content {
+            labeledSections.forEach { (header, prefix, bitmaps) ->
+                if (bitmaps.isNotEmpty()) {
+                    text(header)
+                    bitmaps.forEachIndexed { idx, bmp ->
+                        text("[$prefix Page ${idx + 1}]")
+                        image(bmp)
+                    }
+                }
+            }
+            text(promptText)
+        }
+
         return runWithFallback(preferredModel, systemPrompt) { model ->
             val accumulated = StringBuilder()
-            model.generateContentStream(promptText).collect { chunk ->
+            model.generateContentStream(promptContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
@@ -852,6 +851,190 @@ class AiLegalRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decode bitmap from $uri", e)
             null
+        }
+    }
+
+    suspend fun transcribeAudioFile(
+        preferredModel: ZemeniModelOption,
+        language: AppLanguage,
+        audioBytes: ByteArray,
+        mimeType: String,
+        customApiKey: String = "",
+    ): String {
+        val normalizedMime = mimeType.trim().ifBlank { "audio/mpeg" }.let {
+            if (it == "application/octet-stream") "audio/mpeg" else it
+        }
+        val systemPrompt = """
+            You are an accurate judicial court stenographer and bilingual Amharic/English audio transcriber.
+            Transcribe spoken audio verbatim in ${language.aiLanguageName} (keeping Amharic Ge'ez script and English terms exact).
+            Output ONLY the transcribed text without commentary, timestamps, or markdown wrappers.
+        """.trimIndent()
+        val instruction = "Transcribe this legal/judicial audio recording verbatim in ${language.aiLanguageName}."
+
+        val cleanKey = customApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", GeminiRestClient.buildAudioPartArray(instruction, audioBytes, normalizedMime))
+            )
+            return GeminiRestClient.generateSingleTurnContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+            )
+        }
+
+        val promptContent = content {
+            inlineData(audioBytes, normalizedMime)
+            text(instruction)
+        }
+        return runWithFallback(preferredModel, systemPrompt) { model ->
+            model.generateContent(promptContent).text.orEmpty().trim()
+        }
+    }
+
+    suspend fun assessCaseReadiness(
+        preferredModel: ZemeniModelOption,
+        language: AppLanguage,
+        courtName: String,
+        activeCase: LegalCase?,
+        meta: CaseJudicialMeta,
+        plaintiffText: String,
+        defendantText: String,
+        witnessNotesText: String,
+        extractedPlaintiffDocText: String,
+        extractedDefendantDocText: String,
+        extractedWitnessDocText: String,
+        plaintiffBitmaps: List<Bitmap>,
+        defendantBitmaps: List<Bitmap>,
+        witnessBitmaps: List<Bitmap>,
+        customApiKey: String = "",
+    ): CaseReadinessAssessment {
+        val systemPrompt = buildSystemInstruction(
+            language = language,
+            courtName = courtName,
+            activeCase = activeCase,
+            styleGuide = "",
+        )
+        val promptText = """
+            Evaluate the completeness and readiness of this case record for judicial drafting ("Sort, Score & Decide").
+
+            Current Docket / File No: ${meta.fileNumber.ifBlank { "(missing)" }}
+            Ethiopian Date: ${meta.ethiopianDate.ifBlank { "(missing)" }}
+            Current Selected Template: ${meta.templateType.name} (${meta.templateType.amharicLabel})
+            Assigned Judges: ${meta.judges.joinToString(", ")}
+            Judge Direction: ${meta.judgeDirection.ifBlank { "(none)" }}
+
+            Evidence Summary:
+            - Plaintiff photos/PDF pages attached: ${plaintiffBitmaps.size}
+            - Plaintiff text/docs: ${(plaintiffText + "\n" + extractedPlaintiffDocText).trim().take(5000).ifBlank { "(none)" }}
+            - Defendant photos/PDF pages attached: ${defendantBitmaps.size}
+            - Defendant text/docs: ${(defendantText + "\n" + extractedDefendantDocText).trim().take(5000).ifBlank { "(none)" }}
+            - Witness/Court exhibit photos/PDF pages attached: ${witnessBitmaps.size}
+            - Witness/Court exhibit text/docs: ${(witnessNotesText + "\n" + extractedWitnessDocText).trim().take(4000).ifBlank { "(none)" }}
+
+            Return ONLY a valid JSON object (no markdown fences) with these exact keys:
+            {
+              "score": <integer 0 to 100 representing record completeness>,
+              "suggestedTemplate": "<one of APPEAL_JUDGMENT, DIRECT_JUDGMENT, RULING>",
+              "summaryNote": "<concise 1-2 sentence judicial readiness note in ${language.aiLanguageName}>",
+              "missingItems": ["<missing item or recommendation 1 in ${language.aiLanguageName}>", "<missing item 2>"]
+            }
+        """.trimIndent()
+
+        val labeledSections = listOf(
+            Triple("=== PLAINTIFF EVIDENCE ===", "Plaintiff", plaintiffBitmaps),
+            Triple("=== DEFENDANT EVIDENCE ===", "Defendant", defendantBitmaps),
+            Triple("=== WITNESS & COURT EXHIBITS ===", "Witness/CourtDoc", witnessBitmaps),
+        )
+
+        val cleanKey = customApiKey.trim()
+        val rawResponse = if (cleanKey.isNotEmpty()) {
+            val parts = GeminiRestClient.buildLabeledCaseEvidencePartArray(
+                sections = labeledSections,
+                promptText = promptText,
+            )
+            val contentsArr = JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", parts)
+            )
+            GeminiRestClient.generateSingleTurnContent(
+                apiKey = cleanKey,
+                preferredModelId = preferredModel.modelId,
+                systemInstructionText = systemPrompt,
+                contentsJson = contentsArr,
+            )
+        } else {
+            val promptContent = content {
+                labeledSections.forEach { (header, prefix, bitmaps) ->
+                    if (bitmaps.isNotEmpty()) {
+                        text(header)
+                        bitmaps.forEachIndexed { idx, bmp ->
+                            text("[$prefix Page ${idx + 1}]")
+                            image(bmp)
+                        }
+                    }
+                }
+                text(promptText)
+            }
+            runWithFallback(preferredModel, systemPrompt) { model ->
+                model.generateContent(promptContent).text.orEmpty().trim()
+            }
+        }
+
+        return parseReadinessAssessmentJson(rawResponse, meta.templateType)
+    }
+
+    companion object {
+        fun parseReadinessAssessmentJson(
+            rawText: String,
+            fallbackTemplate: JudicialTemplateType,
+        ): CaseReadinessAssessment {
+            val cleaned = rawText
+                .replace("```json", "", ignoreCase = true)
+                .replace("```", "")
+                .trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            val jsonCandidate = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+
+            return runCatching {
+                val obj = JSONObject(jsonCandidate)
+                val score = obj.optInt("score", 50).coerceIn(0, 100)
+                val rawTpl = obj.optString("suggestedTemplate", fallbackTemplate.name).uppercase()
+                val suggested = when {
+                    "APPEAL" in rawTpl -> JudicialTemplateType.APPEAL_JUDGMENT
+                    "RULING" in rawTpl -> JudicialTemplateType.RULING
+                    "DIRECT" in rawTpl -> JudicialTemplateType.DIRECT_JUDGMENT
+                    else -> fallbackTemplate
+                }
+                val note = obj.optString("summaryNote", "").trim()
+                val arr = obj.optJSONArray("missingItems")
+                val missing = buildList {
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i, "").trim()
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }
+                }
+                CaseReadinessAssessment(
+                    score = score,
+                    suggestedTemplate = suggested,
+                    summaryNote = note.ifEmpty { cleaned.take(240) },
+                    missingItems = missing,
+                )
+            }.getOrElse {
+                CaseReadinessAssessment(
+                    score = 50,
+                    suggestedTemplate = fallbackTemplate,
+                    summaryNote = cleaned.take(300).ifBlank { "Case assessment completed." },
+                    missingItems = emptyList(),
+                )
+            }
         }
     }
 }
