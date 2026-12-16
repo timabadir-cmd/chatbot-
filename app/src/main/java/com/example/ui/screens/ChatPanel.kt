@@ -28,16 +28,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +52,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,8 +90,11 @@ import com.example.ui.theme.ZemeniGoldDeep
 import com.example.ui.theme.ZemeniGoldLight
 import com.example.ui.theme.ZemeniGoldSoft
 import com.example.ui.theme.ZemeniOnGold
+import com.example.ui.theme.ZemeniSuccess
 import com.example.ui.theme.ZemeniTextMain
 import com.example.ui.theme.ZemeniTextMuted
+import com.example.ui.viewmodel.WorkspaceChatSyncInfo
+import java.util.Locale
 
 @Composable
 fun ChatPanel(
@@ -97,6 +106,10 @@ fun ChatPanel(
     streamingText: String?,
     isRecording: Boolean,
     isSpeaking: Boolean,
+    workspaceSyncInfo: WorkspaceChatSyncInfo,
+    errorMessage: String? = null,
+    onDismissError: () -> Unit = {},
+    onBackToWorkspace: () -> Unit = {},
     onChatInputChange: (String) -> Unit,
     onPickPhotos: () -> Unit,
     onRemovePhoto: (Int) -> Unit,
@@ -120,6 +133,23 @@ fun ChatPanel(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Bidirectional Workspace Sync Banner
+        WorkspaceSyncBanner(
+            strings = strings,
+            syncInfo = workspaceSyncInfo,
+            onBackToWorkspace = onBackToWorkspace,
+        )
+
+        // Dismissible Inline AI Error Banner
+        if (!errorMessage.isNullOrBlank()) {
+            InlineErrorBanner(
+                message = errorMessage,
+                dismissLabel = strings.dismissErrorLabel,
+                onDismiss = onDismissError,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+
         // Message list
         Box(
             modifier = Modifier
@@ -170,6 +200,28 @@ fun ChatPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (workspaceSyncInfo.totalAttachments > 0 || workspaceSyncInfo.hasNotesOrSummary) {
+                QuickPromptChip(
+                    text = strings.chatAnalyzeWorkspacePhotosChip,
+                    containerColor = ZemeniSuccess.copy(alpha = 0.16f),
+                    borderColor = ZemeniSuccess.copy(alpha = 0.55f),
+                    textColor = ZemeniSuccess,
+                    iconTint = ZemeniSuccess,
+                    onClick = { onQuickPrompt(strings.chatAnalyzeWorkspacePhotosPrompt) },
+                    modifier = Modifier.testTag("quick_workspace_photos_chip"),
+                )
+            }
+            if (workspaceSyncInfo.hasDraft) {
+                QuickPromptChip(
+                    text = strings.chatReviewDraftChip,
+                    containerColor = ZemeniGoldSoft,
+                    borderColor = ZemeniGold,
+                    textColor = ZemeniGoldLight,
+                    iconTint = ZemeniGoldLight,
+                    onClick = { onQuickPrompt(strings.chatReviewDraftPrompt) },
+                    modifier = Modifier.testTag("quick_review_draft_chip"),
+                )
+            }
             QuickPromptChip(
                 text = strings.quickSummarizeChip,
                 containerColor = ZemeniCyanSoft,
@@ -317,6 +369,186 @@ fun ChatPanel(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSyncBanner(
+    strings: ZemeniStrings,
+    syncInfo: WorkspaceChatSyncInfo,
+    onBackToWorkspace: () -> Unit,
+) {
+    val hasSyncedContent = syncInfo.totalAttachments > 0 || syncInfo.hasNotesOrSummary || syncInfo.hasDraft
+    val syncSummary = if (syncInfo.totalAttachments > 0) {
+        String.format(
+            Locale.getDefault(),
+            strings.chatWorkspaceSyncFormat,
+            syncInfo.photoCount,
+            syncInfo.docCount,
+        )
+    } else if (syncInfo.hasNotesOrSummary || syncInfo.hasDraft) {
+        String.format(Locale.getDefault(), strings.chatWorkspaceSyncFormat, 0, 0)
+    } else {
+        strings.chatWorkspaceSyncEmpty
+    }
+
+    Surface(
+        color = ZemeniBgHeader.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, if (hasSyncedContent) ZemeniCyanBorder else ZemeniBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("chat_workspace_sync_banner"),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Sync,
+                contentDescription = null,
+                tint = if (hasSyncedContent) ZemeniCyanLight else ZemeniTextMuted,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = syncInfo.docketLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZemeniGoldLight,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (syncInfo.hasDraft) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZemeniGoldSoft,
+                            border = BorderStroke(1.dp, ZemeniGoldBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Gavel,
+                                    contentDescription = null,
+                                    tint = ZemeniGoldLight,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                                Text(
+                                    text = strings.chatDraftSyncedBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZemeniGoldLight,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = syncSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasSyncedContent) ZemeniCyanLight else ZemeniTextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onBackToWorkspace)
+                    .testTag("chat_back_to_workspace_btn"),
+                shape = RoundedCornerShape(10.dp),
+                color = ZemeniBgElevated,
+                border = BorderStroke(1.dp, ZemeniGoldBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = strings.chatBackToWorkspaceBtn,
+                        tint = ZemeniGoldLight,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = strings.chatBackToWorkspaceBtn,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ZemeniGoldLight,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InlineErrorBanner(
+    message: String,
+    dismissLabel: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inline_error_banner"),
+        shape = RoundedCornerShape(12.dp),
+        color = ZemeniDanger.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, ZemeniDanger.copy(alpha = 0.65f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = Color(0xFFFCA5A5),
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = ZemeniTextMain,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dismiss_error_btn"),
+            ) {
+                Text(
+                    text = dismissLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFCA5A5),
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

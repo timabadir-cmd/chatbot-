@@ -27,6 +27,7 @@ import com.example.util.AttachedCaseDocument
 import com.example.util.DocumentImportHelper
 import com.example.util.ExtractedDocumentInput
 import com.example.util.LockedPdfPayload
+import com.example.util.ZemeniNotificationHelper
 import com.example.voice.ZemenaiVoiceController
 import com.example.voice.ZemenaiVoiceState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -70,6 +71,16 @@ data class DraftRefineTurn(
     val instruction: String,
     val resultNotice: String,
 )
+
+data class WorkspaceChatSyncInfo(
+    val docketLabel: String,
+    val photoCount: Int,
+    val docCount: Int,
+    val hasNotesOrSummary: Boolean,
+    val hasDraft: Boolean,
+) {
+    val totalAttachments: Int get() = photoCount + docCount
+}
 
 sealed interface StreamLoadState<out T> {
     data object Loading : StreamLoadState<Nothing>
@@ -960,6 +971,14 @@ class ZemeniViewModel(
         _uiState.update { it.copy(errorMessage = null, snackbarMessage = null) }
     }
 
+    fun clearSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     fun showNotice(message: String) {
         _uiState.update { it.copy(snackbarMessage = message) }
     }
@@ -1002,6 +1021,29 @@ class ZemeniViewModel(
         return list.firstOrNull { it.id == _uiState.value.activeCaseId } ?: list.firstOrNull()
     }
 
+    fun currentWorkspaceSyncInfo(): WorkspaceChatSyncInfo {
+        val s = _uiState.value
+        val active = currentActiveCase()
+        val meta = activeCaseMeta()
+        val docket = meta.fileNumber.trim()
+            .ifEmpty { active?.title?.trim().orEmpty() }
+            .ifEmpty { ZemeniI18n.get(s.language).noCaseSelected }
+        val photos = s.plaintiffPendingImages.size + s.defendantPendingImages.size + s.witnessPendingImages.size
+        val docs = s.plaintiffPendingDocs.size + s.defendantPendingDocs.size + s.witnessPendingDocs.size
+        val hasNotes = s.plaintiffPleadingsInput.isNotBlank() ||
+            s.defendantPleadingsInput.isNotBlank() ||
+            s.witnessNotesInput.isNotBlank() ||
+            s.summaryDraft.isNotBlank() ||
+            meta.judgeDirection.isNotBlank()
+        return WorkspaceChatSyncInfo(
+            docketLabel = docket,
+            photoCount = photos,
+            docCount = docs,
+            hasNotesOrSummary = hasNotes,
+            hasDraft = s.draftEditorText.isNotBlank(),
+        )
+    }
+
     fun sendChatMessage(context: Context, overridePrompt: String? = null) {
         val snapshot = _uiState.value
         if (snapshot.isGenerating) return
@@ -1019,6 +1061,15 @@ class ZemeniViewModel(
         if (overridePrompt == null) {
             _uiState.update { it.copy(chatInput = "", chatPendingImages = emptyList()) }
         }
+
+        val activeCaseSnapshot = currentActiveCase()
+        val activeMetaSnapshot = activeCaseMeta()
+        val pUris = snapshot.plaintiffPendingImages
+        val pDocs = snapshot.plaintiffPendingDocs
+        val dUris = snapshot.defendantPendingImages
+        val dDocs = snapshot.defendantPendingDocs
+        val wUris = snapshot.witnessPendingImages
+        val wDocs = snapshot.witnessPendingDocs
 
         viewModelScope.launch {
             val displayUserText = prompt.ifBlank { "[${imageUris.size} photo(s)]" }
@@ -1043,19 +1094,89 @@ class ZemeniViewModel(
                 )
             }
 
+            val chatBitmaps = mutableListOf<android.graphics.Bitmap>()
+            val plaintiffBitmaps = mutableListOf<android.graphics.Bitmap>()
+            val defendantBitmaps = mutableListOf<android.graphics.Bitmap>()
+            val witnessBitmaps = mutableListOf<android.graphics.Bitmap>()
             try {
-                val bitmaps = imageUris.mapNotNull { uri ->
-                    aiRepo.decodeAndCompressBitmap(context, uri)
+                imageUris.forEach { uri ->
+                    aiRepo.decodeAndCompressBitmap(context, uri)?.let { chatBitmaps.add(it) }
                 }
+                val extractedP = gatherSectionInputs(
+                    context = context,
+                    imageUris = pUris,
+                    docItems = pDocs,
+                    targetBitmaps = plaintiffBitmaps,
+                    maxPdfPagesPerDoc = 3,
+                )
+                val extractedD = gatherSectionInputs(
+                    context = context,
+                    imageUris = dUris,
+                    docItems = dDocs,
+                    targetBitmaps = defendantBitmaps,
+                    maxPdfPagesPerDoc = 3,
+                )
+                val extractedW = gatherSectionInputs(
+                    context = context,
+                    imageUris = wUris,
+                    docItems = wDocs,
+                    targetBitmaps = witnessBitmaps,
+                    maxPdfPagesPerDoc = 3,
+                )
+
+                val workspaceContextText = buildString {
+                    appendLine("Docket / Case No: ${activeMetaSnapshot.fileNumber.ifBlank { activeCaseSnapshot?.title.orEmpty() }}")
+                    appendLine("Date (E.C.): ${activeMetaSnapshot.ethiopianDate} | Template: ${activeMetaSnapshot.templateType.amharicLabel}")
+                    appendLine("Judges: ${activeMetaSnapshot.judges.joinToString("፣ ")}")
+                    if (activeMetaSnapshot.judgeDirection.isNotBlank()) {
+                        appendLine("Judge Direction / Notes: ${activeMetaSnapshot.judgeDirection.take(3000)}")
+                    }
+                    if (snapshot.plaintiffPleadingsInput.isNotBlank() || extractedP.isNotBlank()) {
+                        appendLine("--- Plaintiff / Appellant Pleadings & Docs ---")
+                        if (snapshot.plaintiffPleadingsInput.isNotBlank()) appendLine(snapshot.plaintiffPleadingsInput.take(5000))
+                        if (extractedP.isNotBlank()) appendLine(extractedP.take(5000))
+                    }
+                    if (snapshot.defendantPleadingsInput.isNotBlank() || extractedD.isNotBlank()) {
+                        appendLine("--- Defendant / Respondent Pleadings & Docs ---")
+                        if (snapshot.defendantPleadingsInput.isNotBlank()) appendLine(snapshot.defendantPleadingsInput.take(5000))
+                        if (extractedD.isNotBlank()) appendLine(extractedD.take(5000))
+                    }
+                    if (snapshot.witnessNotesInput.isNotBlank() || extractedW.isNotBlank()) {
+                        appendLine("--- Witness Statements & Court Exhibits ---")
+                        if (snapshot.witnessNotesInput.isNotBlank()) appendLine(snapshot.witnessNotesInput.take(4000))
+                        if (extractedW.isNotBlank()) appendLine(extractedW.take(4000))
+                    }
+                    if (snapshot.summaryDraft.isNotBlank()) {
+                        appendLine("--- Workspace Case Summary ---")
+                        appendLine(snapshot.summaryDraft.take(4000))
+                    }
+                    if (snapshot.draftEditorText.isNotBlank()) {
+                        appendLine("--- Current Workspace Decision / Ruling Draft ---")
+                        appendLine(snapshot.draftEditorText.take(7000))
+                    }
+                    appendLine("Attached Photo Counts -> Plaintiff: ${plaintiffBitmaps.size}, Defendant: ${defendantBitmaps.size}, Witness/Court: ${witnessBitmaps.size}, Chat: ${chatBitmaps.size}")
+                }.trim()
+
+                val workspaceLabeledImages = listOf(
+                    Triple("=== (A) WORKSPACE PLAINTIFF CLAIM PHOTOS & PDF PAGES ===", "WorkspacePlaintiff", plaintiffBitmaps),
+                    Triple("=== (B) WORKSPACE DEFENDANT DEFENSE PHOTOS & PDF PAGES ===", "WorkspaceDefendant", defendantBitmaps),
+                    Triple("=== (C) WORKSPACE WITNESS & COURT EXHIBITS ===", "WorkspaceWitness", witnessBitmaps),
+                )
+
                 val reply = aiRepo.streamChatTurn(
                     preferredModel = snapshot.model,
                     language = snapshot.language,
                     courtName = snapshot.courtName,
-                    activeCase = currentActiveCase(),
+                    activeCase = activeCaseSnapshot,
+                    activeCaseMeta = activeMetaSnapshot,
                     styleGuide = snapshot.styleGuideText,
+                    styleRefs = allArchiveDocs(),
+                    archiveCases = allArchiveCases(excludeCaseId = caseId),
+                    workspaceContextText = workspaceContextText,
+                    workspaceLabeledImages = workspaceLabeledImages,
                     historyMessages = historyBefore,
                     userPrompt = prompt,
-                    bitmaps = bitmaps,
+                    chatBitmaps = chatBitmaps,
                     customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
                     _uiState.update { it.copy(streamingChatText = partial) }
@@ -1082,6 +1203,10 @@ class ZemeniViewModel(
                 Log.e(TAG, "Chat failed", e)
                 _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "AI request failed.") }
             } finally {
+                chatBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                plaintiffBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                defendantBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                witnessBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
@@ -1095,11 +1220,13 @@ class ZemeniViewModel(
 
     fun sendTextToSummary(text: String) {
         val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
         val combined = if (_uiState.value.summaryDraft.isBlank()) text else "${_uiState.value.summaryDraft}\n\n$text"
         _uiState.update {
             it.copy(
                 summaryDraft = combined,
                 selectedTab = ZemeniTab.WORKSPACE,
+                snackbarMessage = strings.savedNotice,
             )
         }
         if (caseId.isNotBlank()) {
@@ -1111,11 +1238,13 @@ class ZemeniViewModel(
 
     fun sendTextToDraft(text: String) {
         val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
         val combined = if (_uiState.value.draftEditorText.isBlank()) text else "${_uiState.value.draftEditorText}\n\n$text"
         _uiState.update {
             it.copy(
                 draftEditorText = combined,
                 selectedTab = ZemeniTab.WORKSPACE,
+                snackbarMessage = strings.savedNotice,
             )
         }
         if (caseId.isNotBlank()) {
@@ -1303,8 +1432,8 @@ class ZemeniViewModel(
                     activeCase = currentActiveCase(),
                     meta = meta,
                     styleGuide = snapshot.styleGuideText,
-                    styleRefs = styleReferenceDocs(),
-                    excellentCases = excellentCases(),
+                    styleRefs = allArchiveDocs(),
+                    excellentCases = allArchiveCases(excludeCaseId = caseId),
                     plaintiffText = snapshot.plaintiffPleadingsInput,
                     defendantText = snapshot.defendantPleadingsInput,
                     witnessNotesText = snapshot.witnessNotesInput,
@@ -1334,6 +1463,16 @@ class ZemeniViewModel(
                         caseId = caseId,
                         draft = directDraft,
                         draftType = meta.templateType.draftType,
+                    )
+                    val docketLabel = meta.fileNumber.ifBlank { currentActiveCase()?.title.orEmpty() }
+                    ZemeniNotificationHelper.notifyDraftReady(
+                        context = context.applicationContext,
+                        title = strings.notificationDecisionReadyTitle,
+                        body = String.format(
+                            Locale.getDefault(),
+                            strings.notificationDecisionReadyBodyFormat,
+                            docketLabel.ifBlank { meta.templateType.amharicLabel },
+                        ),
                     )
                 } else {
                     _uiState.update { it.copy(errorMessage = "Model returned an empty decision draft.") }
@@ -1400,14 +1539,17 @@ class ZemeniViewModel(
         }
 
         viewModelScope.launch {
+            val bitmaps = mutableListOf<android.graphics.Bitmap>()
             try {
-                val bitmaps = imagesToProcess.mapNotNull { aiRepo.decodeAndCompressBitmap(context, it) }
+                imagesToProcess.mapNotNullTo(bitmaps) { aiRepo.decodeAndCompressBitmap(context, it) }
                 val resultText = aiRepo.streamCaseSummary(
                     preferredModel = snapshot.model,
                     language = snapshot.language,
                     courtName = snapshot.courtName,
                     activeCase = currentActiveCase(),
                     styleGuide = snapshot.styleGuideText,
+                    styleRefs = allArchiveDocs(),
+                    archiveCases = allArchiveCases(excludeCaseId = caseId),
                     rawPleadings = snapshot.rawPleadingsInput,
                     existingSummary = snapshot.summaryDraft,
                     bitmaps = bitmaps,
@@ -1430,6 +1572,7 @@ class ZemeniViewModel(
                 Log.e(TAG, "Summary failed", e)
                 _uiState.update { it.copy(errorMessage = e.localizedMessage ?: "Summarization failed.") }
             } finally {
+                bitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 _uiState.update { it.copy(isGenerating = false, generatingTarget = null) }
             }
         }
@@ -1456,6 +1599,14 @@ class ZemeniViewModel(
     private fun styleReferenceDocs(): List<StyleDoc> =
         (styleDocsState.value as? StreamLoadState.Success)?.data
             ?.filter { it.styleReference }
+            .orEmpty()
+
+    private fun allArchiveDocs(): List<StyleDoc> =
+        (styleDocsState.value as? StreamLoadState.Success)?.data.orEmpty()
+
+    private fun allArchiveCases(excludeCaseId: String? = null): List<LegalCase> =
+        (casesState.value as? StreamLoadState.Success)?.data
+            ?.filter { it.id != excludeCaseId && (it.draft.isNotBlank() || it.summary.isNotBlank()) }
             .orEmpty()
 
     private fun excellentCases(): List<LegalCase> =
@@ -1487,8 +1638,8 @@ class ZemeniViewModel(
                     courtName = snapshot.courtName,
                     activeCase = currentActiveCase(),
                     styleGuide = snapshot.styleGuideText,
-                    styleRefs = styleReferenceDocs(),
-                    excellentCases = excellentCases(),
+                    styleRefs = allArchiveDocs(),
+                    excellentCases = allArchiveCases(excludeCaseId = caseId),
                     draftType = snapshot.selectedDraftType,
                     summaryText = snapshot.summaryDraft,
                     recentMessages = recentMsgs,
@@ -1554,8 +1705,8 @@ class ZemeniViewModel(
                     courtName = snapshot.courtName,
                     activeCase = currentActiveCase(),
                     styleGuide = snapshot.styleGuideText,
-                    styleRefs = styleReferenceDocs(),
-                    excellentCases = excellentCases(),
+                    styleRefs = allArchiveDocs(),
+                    excellentCases = allArchiveCases(excludeCaseId = caseId),
                     draftType = snapshot.selectedDraftType,
                     currentDraft = snapshot.draftEditorText,
                     refinementInstruction = instruction,

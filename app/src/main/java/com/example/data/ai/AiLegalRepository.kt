@@ -9,13 +9,14 @@ import androidx.core.graphics.scale
 import com.example.data.model.AppLanguage
 import com.example.data.model.CaseJudicialMeta
 import com.example.data.model.ChatMessage
-import com.example.data.model.DraftGrade
 import com.example.data.model.DraftType
 import com.example.data.model.JudicialTemplateType
 import com.example.data.model.LegalCase
 import com.example.data.model.MessageRole
 import com.example.data.model.StyleDoc
 import com.example.data.model.ZemeniModelOption
+import com.example.util.ArchiveMatchBundle
+import com.example.util.ArchivePrecedentMatcher
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -37,14 +38,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 private const val TAG = "AiLegalRepo"
-private const val PRIMARY_TIMEOUT_MS = 75_000L
-private const val FALLBACK_TIMEOUT_MS = 85_000L
+private const val PER_MODEL_TIMEOUT_MS = 42_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:404|429|500|502|503|504)\\b")
+private val HARD_AUTH_STATUS_REGEX = Regex("\\b(?:401|403)\\b")
+private val FAILOVER_ERROR_PHRASES = listOf(
     "unavailable",
     "overloaded",
     "high demand",
@@ -54,6 +55,12 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "rate limit",
     "too many requests",
     "deadline exceeded",
+    "not found",
+    "not_found",
+    "unsupported",
+    "not supported",
+    "internal error",
+    "try again",
 )
 
 data class CaseReadinessAssessment(
@@ -75,83 +82,113 @@ class AiLegalRepository {
     private fun buildModel(
         modelName: String,
         systemInstructionText: String,
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            maxOutputTokens = 16384
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = thinkingLevelFor(modelName)
-            }
-        },
-        systemInstruction = content { text(systemInstructionText) },
-    )
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
+    ): GenerativeModel {
+        val cleanSystem = systemInstructionText.trim()
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                maxOutputTokens = 16384
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = thinkingLevelFor(modelName)
+                }
+            },
+            systemInstruction = cleanSystem.takeIf { it.isNotEmpty() }?.let { text ->
+                content { text(text) }
+            },
+        )
     }
+
+    private fun isModelUnavailableOrNotFound(e: Throwable): Boolean {
+        val message = generateSequence(e) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return "404" in message ||
+            "not found" in message ||
+            "not_found" in message ||
+            "not supported" in message ||
+            "unsupported" in message ||
+            ("thinking" in message && "400" in message)
+    }
+
+    private fun isFailoverEligible(e: Throwable): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is IOException) return true
+        val fullMessage = generateSequence(e) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+
+        if ("app check" in fullMessage ||
+            "unauthenticated" in fullMessage ||
+            "permission_denied" in fullMessage ||
+            HARD_AUTH_STATUS_REGEX.containsMatchIn(fullMessage)
+        ) {
+            return false
+        }
+
+        if (e is ServerException || e.cause is ServerException) {
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(fullMessage) ||
+                FAILOVER_ERROR_PHRASES.any { phrase -> phrase in fullMessage }
+        }
+
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(fullMessage) ||
+            FAILOVER_ERROR_PHRASES.any { phrase -> phrase in fullMessage }
+    }
+
+    private fun buildCascadeModelIds(preferredModel: ZemeniModelOption): List<String> = when (preferredModel) {
+        ZemeniModelOption.HYDROGEN -> listOf(
+            ZemeniModelOption.HYDROGEN.modelId,
+            ZemeniModelOption.FLASH.modelId,
+            ZemeniModelOption.FLASH_LITE.modelId,
+        )
+        ZemeniModelOption.FLASH -> listOf(
+            ZemeniModelOption.FLASH.modelId,
+            ZemeniModelOption.HYDROGEN.modelId,
+            ZemeniModelOption.FLASH_LITE.modelId,
+        )
+        ZemeniModelOption.FLASH_LITE -> listOf(
+            ZemeniModelOption.FLASH_LITE.modelId,
+            ZemeniModelOption.FLASH.modelId,
+        )
+    }.distinct()
 
     private suspend fun <T> runWithFallback(
         preferredModel: ZemeniModelOption,
         systemInstructionText: String,
         block: suspend (GenerativeModel) -> T,
     ): T {
-        val primaryName = preferredModel.modelId
-        val primaryModel by lazy { buildModel(primaryName, systemInstructionText) }
-        val fallbackModel by lazy {
-            buildModel(ZemeniModelOption.FLASH_LITE.modelId, systemInstructionText)
-        }
+        val cascadeIds = buildCascadeModelIds(preferredModel)
+        var lastError: Exception? = null
 
-        suspend fun executeWithBackoff(model: GenerativeModel, timeoutMs: Long): T {
+        for (modelId in cascadeIds) {
+            val model = buildModel(modelId, systemInstructionText)
             var attempt = 0
-            var lastErr: Exception? = null
-            while (attempt < 3) {
+            while (attempt < 2) {
                 try {
-                    return withTimeout(timeoutMs) { block(model) }
+                    return withTimeout(PER_MODEL_TIMEOUT_MS) { block(model) }
                 } catch (e: TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
-                    lastErr = e
-                    attempt++
-                    if (attempt >= 3) throw e
-                    delay(1100L * (1 shl (attempt - 1)))
+                    lastError = e
+                    Log.w(TAG, "Model $modelId timed out after ${PER_MODEL_TIMEOUT_MS}ms; failing over")
+                    break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!isTransientAiFailure(e)) throw e
-                    lastErr = e
+                    lastError = e
+                    if (isModelUnavailableOrNotFound(e)) {
+                        Log.w(TAG, "Model $modelId unavailable/unsupported; failing over immediately", e)
+                        break
+                    }
+                    if (!isFailoverEligible(e)) {
+                        throw e
+                    }
                     attempt++
-                    if (attempt >= 3) throw e
-                    Log.w(TAG, "Transient AI error on attempt $attempt; backing off", e)
-                    delay(1100L * (1 shl (attempt - 1)))
+                    Log.w(TAG, "Transient AI error on $modelId (attempt $attempt)", e)
+                    if (attempt < 2) delay(900L)
                 }
             }
-            throw lastErr ?: IllegalStateException("AI request failed.")
         }
-
-        if (primaryName == ZemeniModelOption.FLASH_LITE.modelId) {
-            return executeWithBackoff(fallbackModel, FALLBACK_TIMEOUT_MS)
-        }
-
-        try {
-            return executeWithBackoff(primaryModel, PRIMARY_TIMEOUT_MS)
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model $primaryName timed out after retries; failing over to flash-lite", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model $primaryName failed after retries; failing over to flash-lite", e)
-        }
-        return executeWithBackoff(fallbackModel, FALLBACK_TIMEOUT_MS)
+        throw lastError ?: IllegalStateException("AI request failed.")
     }
 
     suspend fun testAiConnection(
@@ -170,52 +207,64 @@ class AiLegalRepository {
         return (System.currentTimeMillis() - started).coerceAtLeast(1L)
     }
 
-    private fun buildStyleExemplarsSection(
-        activeCaseCategory: String?,
-        styleRefs: List<StyleDoc>,
-        excellentCases: List<LegalCase>,
+    private fun buildMatchedArchiveSections(
+        activeCase: LegalCase?,
+        activeCaseMeta: CaseJudicialMeta?,
+        caseQueryText: String,
+        allStyleDocs: List<StyleDoc>,
+        allCases: List<LegalCase>,
     ): String {
-        val activeRefs = styleRefs.filter { it.styleReference && it.content.isNotBlank() }
-        val sortedRefs = if (!activeCaseCategory.isNullOrBlank()) {
-            activeRefs.sortedByDescending {
-                it.caseType.equals(activeCaseCategory, ignoreCase = true) ||
-                    activeCaseCategory.contains(it.caseType, ignoreCase = true)
-            }
-        } else {
-            activeRefs
-        }
+        if (allStyleDocs.isEmpty() && allCases.isEmpty()) return ""
 
-        val sortedExcellent = excellentCases
-            .filter { it.draftGradeEnum() == DraftGrade.EXCELLENT && it.draft.isNotBlank() }
-            .let { list ->
-                if (!activeCaseCategory.isNullOrBlank()) {
-                    list.sortedByDescending {
-                        it.category.equals(activeCaseCategory, ignoreCase = true)
-                    }
-                } else list
-            }
+        val effectiveCategory = activeCaseMeta?.templateType?.amharicLabel
+            ?.ifBlank { activeCase?.category.orEmpty() }
+            ?: activeCase?.category.orEmpty()
 
-        if (sortedRefs.isEmpty() && sortedExcellent.isEmpty()) return ""
+        val bundle: ArchiveMatchBundle = ArchivePrecedentMatcher.match(
+            activeCaseId = activeCase?.id,
+            activeCategory = effectiveCategory,
+            caseQueryText = caseQueryText,
+            allStyleDocs = allStyleDocs,
+            allCases = allCases,
+            maxStyleExemplars = 3,
+            maxSimilarPrecedents = 4,
+        )
 
         val sb = StringBuilder()
-        sb.appendLine("MATCHED JUDICIAL STYLE EXEMPLARS (Match cadence, section headings, citation phrasing, and order structure):")
-        var budget = 7000
-        sortedRefs.take(3).forEachIndexed { index, doc ->
-            if (budget > 300) {
-                val snippet = doc.content.take(budget.coerceAtMost(2200))
-                budget -= snippet.length
-                sb.appendLine("--- Style Reference #${index + 1} [${doc.caseType}] (${doc.name}) ---")
-                sb.appendLine(snippet)
+
+        if (bundle.styleExemplars.isNotEmpty()) {
+            sb.appendLine("MATCHED JUDICIAL STYLE EXEMPLARS (MANDATORY — Replicate this EXACT heading style, cadence, transitional phrases, citation pattern, and closing structure):")
+            var styleBudget = 5200
+            bundle.styleExemplars.forEachIndexed { idx, ex ->
+                if (styleBudget > 250) {
+                    val snippet = ex.excerpt.take(styleBudget.coerceAtMost(1850))
+                    styleBudget -= snippet.length
+                    sb.appendLine("--- Style Exemplar #${idx + 1} [${ex.category}] (${ex.title}) ---")
+                    sb.appendLine(snippet)
+                }
+            }
+            sb.appendLine()
+        }
+
+        if (bundle.similarPrecedents.isNotEmpty()) {
+            sb.appendLine("SIMILAR ARCHIVED CASES & LEGAL REASONING PRECEDENTS FROM RECORDS OFFICE (መዝገብ ቤት):")
+            sb.appendLine("MANDATORY PRECEDENT INSTRUCTION: These archived records were matched from the judge's repository based on factual, legal, and statutory similarity to the current case. Carefully study their Issue Framing (ጭብጥ), Statutory & Cassation Citations, Evidentiary Weighing (የማስረጃ ምዘና), and Legal Reasoning (ምርመራና የሕግ ትንታኔ). Adapt and apply that SAME legal reasoning methodology to the verified facts of the current case (while strictly keeping only the current case's own facts, parties, and evidence):")
+            var precedentBudget = 6800
+            bundle.similarPrecedents.forEachIndexed { idx, p ->
+                if (precedentBudget > 350) {
+                    val reasoningSnippet = p.legalReasoningExcerpt.take(precedentBudget.coerceAtMost(1900))
+                    precedentBudget -= reasoningSnippet.length
+                    sb.appendLine("=== Similar Archived Record #${idx + 1}: ${p.title} [${p.category}] (Match Score: ${"%.1f".format(p.similarityScore)}) ===")
+                    if (p.factsPreview.isNotBlank()) {
+                        sb.appendLine("Context/Facts Preview: ${p.factsPreview.take(360)}")
+                    }
+                    sb.appendLine("Legal Reasoning & Operative Order Excerpt:")
+                    sb.appendLine(reasoningSnippet)
+                    sb.appendLine()
+                }
             }
         }
-        sortedExcellent.take(2).forEachIndexed { index, c ->
-            if (budget > 300) {
-                val snippet = c.draft.take(budget.coerceAtMost(2000))
-                budget -= snippet.length
-                sb.appendLine("--- Excellent Graded Case #${index + 1} [${c.category}] (${c.title}) ---")
-                sb.appendLine(snippet)
-            }
-        }
+
         return sb.toString().trim()
     }
 
@@ -226,33 +275,62 @@ class AiLegalRepository {
         styleGuide: String,
         styleRefs: List<StyleDoc> = emptyList(),
         excellentCases: List<LegalCase> = emptyList(),
+        activeCaseMeta: CaseJudicialMeta? = null,
+        caseQueryText: String = "",
     ): String {
         val court = courtName.ifBlank { "Court / Legal Practice" }
+        val metaLine = if (activeCaseMeta != null) {
+            "Docket: ${activeCaseMeta.fileNumber.ifBlank { activeCase?.title.orEmpty() }} | Date (E.C.): ${activeCaseMeta.ethiopianDate} | Template: ${activeCaseMeta.templateType.amharicLabel} | Judges: ${activeCaseMeta.judges.joinToString("፣ ")}"
+        } else {
+            ""
+        }
+
         val caseInfo = if (activeCase != null) {
             """
             Active Case Title: ${activeCase.title}
             Case Category: ${activeCase.category}
+            $metaLine
             Existing Case Summary:
-            ${activeCase.summary.take(6000).ifBlank { "(none yet)" }}
+            ${activeCase.summary.take(5000).ifBlank { "(none yet)" }}
             """.trimIndent()
         } else {
             "No active case metadata."
         }
 
+        val hasStyleInputs = styleGuide.isNotBlank() || styleRefs.isNotEmpty() || excellentCases.isNotEmpty()
         val styleSection = if (styleGuide.isNotBlank()) {
             """
-            USER'S LEARNED WRITING STYLE BLUEPRINT (Follow this structure, tone, and legal phrasing strictly when drafting):
+            USER'S LEARNED WRITING STYLE BLUEPRINT (STRICT LOCK — OBEY EXCLUSIVELY):
             ${styleGuide.take(8000)}
             """.trimIndent()
         } else {
-            "No custom style blueprint saved yet; use clear, formal judicial/legal structure."
+            "Follow the exact structure, headings, and formal judicial phrasing of the matched judicial style exemplars and Ethiopian court templates."
         }
 
-        val exemplarsSection = buildStyleExemplarsSection(
-            activeCaseCategory = activeCase?.category,
-            styleRefs = styleRefs,
-            excellentCases = excellentCases,
+        val archiveSections = buildMatchedArchiveSections(
+            activeCase = activeCase,
+            activeCaseMeta = activeCaseMeta,
+            caseQueryText = caseQueryText.ifBlank {
+                listOfNotNull(activeCase?.title, activeCase?.category, activeCase?.summary).joinToString("\n")
+            },
+            allStyleDocs = styleRefs,
+            allCases = excellentCases,
         )
+
+        val strictStyleLockRule = if (hasStyleInputs) {
+            """
+            STRICT JUDICIAL WRITING STYLE & ARCHIVE REASONING LOCK (NON-NEGOTIABLE — 100% ENFORCED):
+            - Follow the Judge's Writing Style Blueprint, Templates, and Matched Style Exemplars EXCLUSIVELY when drafting decisions, rulings, or case analyses.
+            - DO NOT replace the judge's court voice with generic AI prose, chatbot greetings ("Certainly", "Here is the draft"), or Markdown decoration (`**bold**`, `### headings`, `- ` bullet points) inside formal judicial text.
+            - Replicate the exact section ordering, opening caption, issue framing formula, transition phrases (such as `መዝገቡ ተመርምሯል`, `ፍርድ ቤቱም ጭብጥ ይዟል`, `መዝገቡ የተቀጠረው...`), citation phrasing, and closing disposition/signature blocks from the judge's style records.
+            - When Similar Archived Cases from Records Office (መዝገብ ቤት) are present below, examine their Legal Reasoning (ምርመራና የሕግ ትንታኔ) carefully and apply/adapt that exact legal reasoning structure, statutory principles, and Cassation analysis to the proved facts of the new case.
+            """.trimIndent()
+        } else {
+            """
+            FORMAL JUDICIAL WRITING STANDARD:
+            - Write in formal, concise Ethiopian court judicial register without Markdown fences or conversational filler.
+            """.trimIndent()
+        }
 
         return """
             You are Zemeni (ዘመናይ), an expert multilingual legal consultation, case analysis, and judicial drafting AI assistant for $court.
@@ -261,16 +339,17 @@ class AiLegalRepository {
             - Respond primarily in ${language.aiLanguageName}.
             - If the user attaches photos or pastes documents in another language (e.g., Amharic or English), read and analyze them accurately, then present your analysis and draft in ${language.aiLanguageName} unless the user explicitly asks for another language.
 
+            $strictStyleLockRule
+
             LEGAL INTEGRITY & PRECISION:
-            - Extract parties, dates, claims, defenses, procedural posture, and evidence accurately from provided text and photos.
-            - Never invent facts, case citations, or statutory provisions not supported by the record or settled law; clearly mark missing evidence or procedural gaps.
-            - Remind the user gently when appropriate that final factual evaluation and judgment rest with the judge/counsel.
+            - Extract parties, dates, claims, defenses, procedural posture, and evidence accurately from provided text, PDF/DOCX attachments, and photos.
+            - Never invent facts, parties, dates, or case numbers not supported by the active record. Never copy party names or facts from archived precedents into the new case—transfer ONLY the legal reasoning, statutory framework, issue structure, and judicial style.
 
             $caseInfo
 
             $styleSection
 
-            $exemplarsSection
+            $archiveSections
         """.trimIndent()
     }
 
@@ -279,17 +358,64 @@ class AiLegalRepository {
         language: AppLanguage,
         courtName: String,
         activeCase: LegalCase?,
+        activeCaseMeta: CaseJudicialMeta? = null,
         styleGuide: String,
+        styleRefs: List<StyleDoc> = emptyList(),
+        archiveCases: List<LegalCase> = emptyList(),
+        workspaceContextText: String = "",
+        workspaceLabeledImages: List<Triple<String, String, List<Bitmap>>> = emptyList(),
         historyMessages: List<ChatMessage>,
         userPrompt: String,
-        bitmaps: List<Bitmap>,
+        chatBitmaps: List<Bitmap>,
         customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
-        val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
+        val combinedQueryText = buildString {
+            appendLine(userPrompt)
+            appendLine(workspaceContextText.take(4000))
+            appendLine(activeCase?.title.orEmpty())
+            appendLine(activeCase?.summary.orEmpty())
+        }
+        val systemPrompt = buildSystemInstruction(
+            language = language,
+            courtName = courtName,
+            activeCase = activeCase,
+            styleGuide = styleGuide,
+            styleRefs = styleRefs,
+            excellentCases = archiveCases,
+            activeCaseMeta = activeCaseMeta,
+            caseQueryText = combinedQueryText,
+        )
+
         val cleanKey = customApiKey.trim()
-        val effectivePrompt = userPrompt.ifBlank {
-            "Analyze these attached legal document photos carefully."
+        val effectiveUserQuestion = userPrompt.ifBlank {
+            "Analyze the attached legal document photos and active Workspace case file carefully."
+        }
+        val fullUserPrompt = if (workspaceContextText.isNotBlank()) {
+            """
+            ACTIVE WORKSPACE CASE RECORD (LIVE SYNCED FROM መዝገብ እና ረቂቅ — YOU HAVE DIRECT ACCESS TO ALL UPLOADED PLEADINGS, PHOTOS, DOCUMENTS, SUMMARY & DRAFT):
+            ${workspaceContextText.take(22000)}
+
+            USER QUESTION / INSTRUCTION:
+            $effectiveUserQuestion
+            """.trimIndent()
+        } else {
+            effectiveUserQuestion
+        }
+
+        val allLabeledSections = buildList {
+            workspaceLabeledImages.forEach { section ->
+                if (section.third.isNotEmpty()) add(section)
+            }
+            if (chatBitmaps.isNotEmpty()) {
+                add(
+                    Triple(
+                        "=== CHAT ATTACHED PHOTOS ===",
+                        "ChatPhoto",
+                        chatBitmaps,
+                    )
+                )
+            }
         }
 
         if (cleanKey.isNotEmpty()) {
@@ -305,10 +431,18 @@ class AiLegalRepository {
                             .put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
                     )
                 }
+            val currentParts = if (allLabeledSections.isNotEmpty()) {
+                GeminiRestClient.buildLabeledCaseEvidencePartArray(
+                    sections = allLabeledSections,
+                    promptText = fullUserPrompt,
+                )
+            } else {
+                GeminiRestClient.buildTextAndImagePartArray(fullUserPrompt, emptyList())
+            }
             contentsArr.put(
                 JSONObject()
                     .put("role", "user")
-                    .put("parts", GeminiRestClient.buildTextAndImagePartArray(effectivePrompt, bitmaps))
+                    .put("parts", currentParts)
             )
             return GeminiRestClient.streamGenerateContent(
                 apiKey = cleanKey,
@@ -328,8 +462,18 @@ class AiLegalRepository {
             }
 
         val userContent: Content = content("user") {
-            bitmaps.forEach { bmp -> image(bmp) }
-            text(effectivePrompt)
+            allLabeledSections.forEach { (header, prefix, bmps) ->
+                if (bmps.isNotEmpty()) {
+                    text(header)
+                    bmps.forEachIndexed { idx, bmp ->
+                        if (!bmp.isRecycled) {
+                            text("[$prefix Page ${idx + 1}]")
+                            image(bmp)
+                        }
+                    }
+                }
+            }
+            text(fullUserPrompt)
         }
 
         return runWithFallback(preferredModel, systemPrompt) { model ->
@@ -352,13 +496,23 @@ class AiLegalRepository {
         courtName: String,
         activeCase: LegalCase?,
         styleGuide: String,
+        styleRefs: List<StyleDoc> = emptyList(),
+        archiveCases: List<LegalCase> = emptyList(),
         rawPleadings: String,
         existingSummary: String,
         bitmaps: List<Bitmap>,
         customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
-        val systemPrompt = buildSystemInstruction(language, courtName, activeCase, styleGuide)
+        val systemPrompt = buildSystemInstruction(
+            language = language,
+            courtName = courtName,
+            activeCase = activeCase,
+            styleGuide = styleGuide,
+            styleRefs = styleRefs,
+            excellentCases = archiveCases,
+            caseQueryText = "$rawPleadings\n$existingSummary",
+        )
         val promptText = """
             Produce a thorough, well-structured legal case summary in ${language.aiLanguageName} with clear headings:
             1. Parties & Procedural Posture
@@ -392,7 +546,7 @@ class AiLegalRepository {
         }
 
         val promptContent = content {
-            bitmaps.forEach { bmp -> image(bmp) }
+            bitmaps.forEach { bmp -> if (!bmp.isRecycled) image(bmp) }
             text(promptText)
         }
 
@@ -430,6 +584,7 @@ class AiLegalRepository {
             styleGuide = styleGuide,
             styleRefs = styleRefs,
             excellentCases = excellentCases,
+            caseQueryText = summaryText,
         )
         val draftKind = if (draftType == DraftType.RULING) {
             "Preliminary / Procedural Ruling (ብይን)"
@@ -442,7 +597,9 @@ class AiLegalRepository {
 
         val promptText = """
             Draft a complete, court-ready $draftKind in ${language.aiLanguageName}.
-            Strictly apply the User's Learned Writing Style Blueprint and the matched judicial style exemplars (if provided in system instructions).
+            STRICT STYLE & PRECEDENT REQUIREMENT:
+            - Follow the User's Learned Writing Style Blueprint and Matched Style Exemplars EXCLUSIVELY (no generic AI intros or Markdown bullets).
+            - Apply the legal reasoning framework from Similar Archived Cases in Records Office (if present in system instructions) directly to these proved facts.
             Include:
             - Court header & case identification ($courtName, ${activeCase?.title.orEmpty()})
             - Concise statement of claims, defenses, and procedural history
@@ -509,24 +666,6 @@ class AiLegalRepository {
         customApiKey: String = "",
         onChunk: (String) -> Unit,
     ): String {
-        val systemPrompt = buildSystemInstruction(
-            language = language,
-            courtName = courtName,
-            activeCase = activeCase,
-            styleGuide = styleGuide,
-            styleRefs = styleRefs,
-            excellentCases = excellentCases,
-        )
-        val templateDirective = JudicialTemplates.buildTemplateBlueprint(
-            meta = meta,
-            activeCase = activeCase,
-            courtName = courtName,
-            language = language,
-        )
-        val chatContext = recentMessages.takeLast(6).joinToString("\n") {
-            "${it.role}: ${it.text.take(800)}"
-        }
-
         val combinedPlaintiffText = buildString {
             if (plaintiffText.isNotBlank()) appendLine(plaintiffText.trim())
             if (extractedPlaintiffDocText.isNotBlank()) {
@@ -554,6 +693,36 @@ class AiLegalRepository {
             }
         }.trim()
 
+        val archiveMatchQuery = buildString {
+            appendLine(meta.fileNumber)
+            appendLine(meta.templateType.amharicLabel)
+            appendLine(meta.judgeDirection)
+            appendLine(combinedPlaintiffText.take(4000))
+            appendLine(combinedDefendantText.take(4000))
+            appendLine(combinedWitnessText.take(2500))
+            appendLine(existingSummary.take(2500))
+        }
+
+        val systemPrompt = buildSystemInstruction(
+            language = language,
+            courtName = courtName,
+            activeCase = activeCase,
+            styleGuide = styleGuide,
+            styleRefs = styleRefs,
+            excellentCases = excellentCases,
+            activeCaseMeta = meta,
+            caseQueryText = archiveMatchQuery,
+        )
+        val templateDirective = JudicialTemplates.buildTemplateBlueprint(
+            meta = meta,
+            activeCase = activeCase,
+            courtName = courtName,
+            language = language,
+        )
+        val chatContext = recentMessages.takeLast(6).joinToString("\n") {
+            "${it.role}: ${it.text.take(800)}"
+        }
+
         val promptText = """
             DIRECT SINGLE-PASS JUDICIAL DECISION ENGINE (በአንድ ጊዜ ሙሉ ውሳኔ ወይም ብይን ዝግጅት):
 
@@ -562,14 +731,15 @@ class AiLegalRepository {
             JUDGE'S PRELIMINARY DIRECTION / REASONING (የዳኛው የግል የዳኝነት አቋም - MUST BE RESPECTED AND DEVELOPED WITH RIGOR):
             ${meta.judgeDirection.ifBlank { "(none specified — evaluate impartially based strictly on record facts, evidence, witness testimony, and Ethiopian law)" }}
 
-            CRITICAL DIRECTIVE FOR THIS SINGLE-PASS GENERATION:
+            CRITICAL DIRECTIVES FOR THIS SINGLE-PASS GENERATION:
             1. Read ALL attached Plaintiff/Appellant photos & documents, ALL Defendant/Respondent photos & documents, AND ALL Witness Statements / Court Exhibits photos & documents carefully.
-            2. Strictly match the tone, phrasing, headings, and structure learned from the User's Learned Writing Style Blueprint, Archive Style References, and Excellent-graded past cases in system instructions.
-            3. Inside the generated decision/ruling itself:
-               - Write a concise, accurate, faithful summary of the Plaintiff's/Appellant's claim and the Defendant's/Respondent's defense (plus material witness testimony and documentary exhibits) without unnecessary repetition.
-               - Frame the exact legal and factual issues (የተያዙ ጭብጦች) required to resolve the dispute on your own.
-               - Conduct deep, multi-paragraph legal and evidentiary analysis (ምርመራና የሕግ ትንታኔ) for every framed issue under Ethiopian law (Civil Code, Civil Procedure Code, relevant proclamations, and Cassation binding precedents), weighing documentary and witness evidence carefully.
-               - Deliver clear, numbered operative orders (ውሳኔ / ትዕዛዝ) and the exact closing formula without any markdown code fences or meta commentary.
+            2. STRICT STYLE-ONLY COMPLIANCE: Write EXCLUSIVELY in the voice, section headings, transitional formulas, statutory citation style, and signature block defined by the User's Learned Writing Style Blueprint, the selected Ethiopian court template, and Matched Style Exemplars in system instructions. Zero generic AI intros, zero Markdown bullets (`-`, `*`, `##`), zero code fences.
+            3. MANDATORY ARCHIVE LEGAL REASONING TRANSFER: Examine the "SIMILAR ARCHIVED CASES & LEGAL REASONING PRECEDENTS" matched in system instructions. Adopt and adapt their issue-framing pattern, statutory/Cassation legal reasoning, evidentiary analysis structure, and operative order phrasing to the verified facts of this case.
+            4. Inside the decision/ruling itself:
+               - Write a concise, faithful summary of the Plaintiff's/Appellant's claim and the Defendant's/Respondent's defense (plus material witness testimony and exhibits).
+               - Frame the exact legal and factual issues (የተያዙ ጭብጦች) required to resolve the dispute.
+               - Conduct deep, multi-paragraph legal and evidentiary analysis (ምርመራና የሕግ ትንታኔ) for every framed issue under Ethiopian law and binding Cassation jurisprudence.
+               - Deliver clear, numbered operative orders (ውሳኔ / ትዕዛዝ) and the exact closing formula.
 
             RECORD INPUTS (TEXT & EXTRACTED DOCUMENTS):
             - Plaintiff / Appellant Pleadings & Documents:
@@ -633,8 +803,10 @@ class AiLegalRepository {
                 if (bitmaps.isNotEmpty()) {
                     text(header)
                     bitmaps.forEachIndexed { idx, bmp ->
-                        text("[$prefix Page ${idx + 1}]")
-                        image(bmp)
+                        if (!bmp.isRecycled) {
+                            text("[$prefix Page ${idx + 1}]")
+                            image(bmp)
+                        }
                     }
                 }
             }
@@ -675,6 +847,7 @@ class AiLegalRepository {
             styleGuide = styleGuide,
             styleRefs = styleRefs,
             excellentCases = excellentCases,
+            caseQueryText = "$refinementInstruction\n${currentDraft.take(4000)}",
         )
         val draftKind = if (draftType == DraftType.RULING) "Ruling (ብይን)" else "Judgment (ውሳኔ)"
         val promptText = """
@@ -684,7 +857,7 @@ class AiLegalRepository {
             $refinementInstruction
 
             REQUIREMENTS:
-            - Modify ONLY the requested paragraphs, facts, reasoning, or operative orders while preserving the rest of the draft and keeping the court's formal judicial style completely intact.
+            - Modify ONLY the requested paragraphs, facts, reasoning, or operative orders while preserving the rest of the draft and keeping the judge's learned writing style strictly intact.
             - Return the FULL revised $draftKind text ready to replace the draft viewer, with no markdown code fences or meta chatter.
 
             CURRENT DRAFT:
@@ -734,12 +907,12 @@ class AiLegalRepository {
         }.joinToString("\n\n")
 
         val promptText = """
-            Analyze the uploaded judicial/legal sample documents and Excellent-graded rulings below and synthesize a reusable Writing Style & Structure Blueprint in ${language.aiLanguageName} for future rulings and judgments.
+            Analyze the uploaded judicial/legal sample documents and Excellent-graded rulings below and synthesize a strict, actionable Writing Style & Legal Reasoning Blueprint in ${language.aiLanguageName} for future rulings and judgments.
             Break down clearly:
-            1. Header, Caption & Opening Formula
-            2. Style for Summarizing Claims & Defenses
-            3. Issue-Framing & Legal Reasoning Phrases / Transitions
-            4. Disposition / Order Formatting & Judicial Tone
+            1. Header, Caption & Exact Opening Formula
+            2. Style for Summarizing Claims, Defenses & Evidence
+            3. Issue-Framing & Legal Reasoning Phrases / Transitions / Statutory & Cassation Citation Style
+            4. Disposition / Operative Order Formatting & Judicial Signature Closing
 
             Sample Documents:
             $combinedDocs
@@ -803,7 +976,7 @@ class AiLegalRepository {
         }
 
         val promptContent = content {
-            pageBitmaps.forEach { bmp -> image(bmp) }
+            pageBitmaps.forEach { bmp -> if (!bmp.isRecycled) image(bmp) }
             text(instruction)
         }
 
@@ -917,6 +1090,7 @@ class AiLegalRepository {
             courtName = courtName,
             activeCase = activeCase,
             styleGuide = "",
+            activeCaseMeta = meta,
         )
         val promptText = """
             Evaluate the completeness and readiness of this case record for judicial drafting ("Sort, Score & Decide").
@@ -973,8 +1147,10 @@ class AiLegalRepository {
                     if (bitmaps.isNotEmpty()) {
                         text(header)
                         bitmaps.forEachIndexed { idx, bmp ->
-                            text("[$prefix Page ${idx + 1}]")
-                            image(bmp)
+                            if (!bmp.isRecycled) {
+                                text("[$prefix Page ${idx + 1}]")
+                                image(bmp)
+                            }
                         }
                     }
                 }

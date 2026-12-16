@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -75,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +93,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppLanguage
 import com.example.data.model.DraftGrade
@@ -132,6 +137,7 @@ import com.example.ui.viewmodel.ZemeniTab
 import com.example.ui.viewmodel.ZemeniViewModel
 import com.example.util.LockedPdfExporter
 import com.example.util.LockedPdfPayload
+import com.example.util.ZemeniNotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
@@ -168,6 +174,61 @@ fun ZemeniWorkspaceScreen(
     var showLanguageMenu by remember { mutableStateOf(false) }
     var showLegalSearchDialog by remember { mutableStateOf(false) }
     var wordSheetDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Notification Channel & Runtime Permission Access (Android 13+)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var notificationsEnabled by remember {
+        mutableStateOf(ZemeniNotificationHelper.hasNotificationPermission(context))
+    }
+    var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        notificationsEnabled = ZemeniNotificationHelper.hasNotificationPermission(context)
+    }
+
+    LaunchedEffect(Unit) {
+        ZemeniNotificationHelper.ensureChannel(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsEnabled = ZemeniNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(uiState.isPasscodeLocked) {
+        if (!uiState.isPasscodeLocked &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notificationsEnabled &&
+            !hasPromptedNotificationPermission
+        ) {
+            hasPromptedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun requestNotificationAccess() {
+        ZemeniNotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val runtimeGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!runtimeGranted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        ZemeniNotificationHelper.openAppNotificationSettings(context)
+    }
 
     // Real network connectivity monitor for Online / Offline Sync badge
     DisposableEffect(context) {
@@ -211,13 +272,17 @@ fun ZemeniWorkspaceScreen(
         viewModel.selectTab(ZemeniTab.WORKSPACE)
     }
 
-    // Surface errors and snackbars
-    LaunchedEffect(uiState.errorMessage, uiState.snackbarMessage) {
-        val msg = uiState.errorMessage ?: uiState.snackbarMessage
+    // Surface snackbar notices while preserving errorMessage for inline dismissible banners
+    LaunchedEffect(uiState.snackbarMessage) {
+        val msg = uiState.snackbarMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearMessages()
+            viewModel.clearSnackbar()
         }
+    }
+
+    val workspaceSyncInfo = remember(uiState, cases) {
+        viewModel.currentWorkspaceSyncInfo()
     }
 
     // Charon Gemini TTS Voice Reader toggle
@@ -605,6 +670,8 @@ fun ZemeniWorkspaceScreen(
                                         isGenerating = uiState.isGenerating && uiState.generatingTarget == ZemeniTab.WORKSPACE,
                                         isDirectDecisionGenerating = uiState.isDirectDecisionGenerating,
                                         isSpeaking = isSpeaking,
+                                        errorMessage = uiState.errorMessage,
+                                        onDismissError = viewModel::dismissError,
                                         onNewCaseClick = { showNewCaseDialog = true },
                                         onMetaChange = viewModel::updateActiveCaseMeta,
                                         onVoiceTargetChange = viewModel::setVoiceDictationTarget,
@@ -691,6 +758,10 @@ fun ZemeniWorkspaceScreen(
                                         streamingText = uiState.streamingChatText,
                                         isRecording = isRecording,
                                         isSpeaking = isSpeaking,
+                                        workspaceSyncInfo = workspaceSyncInfo,
+                                        errorMessage = uiState.errorMessage,
+                                        onDismissError = viewModel::dismissError,
+                                        onBackToWorkspace = { viewModel.selectTab(ZemeniTab.WORKSPACE) },
                                         onChatInputChange = viewModel::onChatInputChange,
                                         onPickPhotos = {
                                             chatPhotoPicker.launch(
@@ -712,7 +783,16 @@ fun ZemeniWorkspaceScreen(
                                         onOpenLegalSearch = { showLegalSearchDialog = true },
                                     )
 
-                                    ZemeniTab.ARCHIVES -> ArchivesPanel(
+                                    ZemeniTab.ARCHIVES -> Column(modifier = Modifier.fillMaxSize()) {
+                                        if (!uiState.errorMessage.isNullOrBlank()) {
+                                            InlineErrorBanner(
+                                                message = uiState.errorMessage.orEmpty(),
+                                                dismissLabel = strings.dismissErrorLabel,
+                                                onDismiss = viewModel::dismissError,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                        ArchivesPanel(
                                         strings = strings,
                                         styleDocs = styleDocs,
                                         cases = cases,
@@ -752,7 +832,8 @@ fun ZemeniWorkspaceScreen(
                                         onSaveStyleGuide = viewModel::saveStyleGuide,
                                         onLearnStyleAi = viewModel::learnStyleWithAi,
                                         onOpenLegalSearch = { showLegalSearchDialog = true },
-                                    )
+                                        )
+                                    }
                                 }
                             }
 
@@ -854,6 +935,7 @@ fun ZemeniWorkspaceScreen(
             connectionTestResult = uiState.connectionTestResult,
             userEmail = Firebase.auth.currentUser?.email,
             knownAccounts = uiState.knownAccounts,
+            notificationsEnabled = notificationsEnabled,
             isSwitchingAccount = isSwitchingAccount,
             switchAccountError = switchAccountError,
             onDismiss = { showSettingsDialog = false },
@@ -861,6 +943,11 @@ fun ZemeniWorkspaceScreen(
                 viewModel.testGeminiConnection(candidateKey)
             },
             onSetPasscode = viewModel::setDevicePasscode,
+            onRequestNotificationPermission = ::requestNotificationAccess,
+            onOpenNotificationSettings = {
+                ZemeniNotificationHelper.ensureChannel(context)
+                ZemeniNotificationHelper.openAppNotificationSettings(context)
+            },
             onSave = { lang, model, court, apiKey ->
                 showSettingsDialog = false
                 viewModel.updateSettings(lang, model, court, apiKey)

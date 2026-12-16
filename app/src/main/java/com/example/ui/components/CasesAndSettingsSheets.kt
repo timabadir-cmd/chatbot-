@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -354,11 +355,14 @@ fun SettingsDialog(
     connectionTestResult: String?,
     userEmail: String?,
     knownAccounts: List<KnownGoogleAccount>,
+    notificationsEnabled: Boolean = false,
     isSwitchingAccount: Boolean = false,
     switchAccountError: String? = null,
     onDismiss: () -> Unit,
     onTestConnection: (String) -> Unit,
     onSetPasscode: (String) -> Boolean,
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onSave: (AppLanguage, ZemeniModelOption, String, String) -> Unit,
     onSwitchAccount: () -> Unit,
     onSignOut: () -> Unit,
@@ -659,6 +663,99 @@ fun SettingsDialog(
                                 ) {
                                     Text(strings.passcodeClearButton, style = MaterialTheme.typography.labelSmall)
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // App Notifications Access
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZemeniBgCard,
+                    border = BorderStroke(
+                        1.dp,
+                        if (notificationsEnabled) ZemeniCyanBorder else ZemeniGoldBorder,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Notifications,
+                                    contentDescription = null,
+                                    tint = if (notificationsEnabled) ZemeniCyanLight else ZemeniGoldLight,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = strings.notificationsLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ZemeniGoldLight,
+                                )
+                            }
+                            if (notificationsEnabled) {
+                                Text(
+                                    text = strings.notificationsEnabledBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZemeniSuccess,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!notificationsEnabled) {
+                                Button(
+                                    onClick = onRequestNotificationPermission,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ZemeniGold,
+                                        contentColor = ZemeniOnGold,
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_allow_notifications_btn"),
+                                ) {
+                                    Text(
+                                        text = strings.notificationsAllowBtn,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenNotificationSettings,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ZemeniCyanBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ZemeniCyanSoft,
+                                    contentColor = ZemeniCyanLight,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_notification_system_btn"),
+                            ) {
+                                Text(
+                                    text = strings.notificationsOpenSettingsBtn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                     }

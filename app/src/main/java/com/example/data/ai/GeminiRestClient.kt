@@ -25,23 +25,35 @@ object GeminiRestClient {
 
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
+    private fun jpegQualityForCount(totalImages: Int): Int = when {
+        totalImages <= 6 -> 84
+        totalImages <= 14 -> 72
+        totalImages <= 24 -> 62
+        else -> 52
+    }
+
+    private fun encodeBitmapInlinePart(bmp: Bitmap, quality: Int): JSONObject {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return JSONObject().put(
+            "inlineData",
+            JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("data", b64),
+        )
+    }
+
     fun buildTextAndImagePartArray(
         promptText: String,
         bitmaps: List<Bitmap>,
     ): JSONArray {
         val parts = JSONArray()
+        val quality = jpegQualityForCount(bitmaps.size)
         bitmaps.forEach { bmp ->
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            parts.put(
-                JSONObject().put(
-                    "inlineData",
-                    JSONObject()
-                        .put("mimeType", "image/jpeg")
-                        .put("data", b64),
-                )
-            )
+            if (!bmp.isRecycled) {
+                parts.put(encodeBitmapInlinePart(bmp, quality))
+            }
         }
         parts.put(JSONObject().put("text", promptText))
         return parts
@@ -52,22 +64,16 @@ object GeminiRestClient {
         promptText: String,
     ): JSONArray {
         val parts = JSONArray()
+        val totalImages = sections.sumOf { it.third.size }
+        val quality = jpegQualityForCount(totalImages)
         sections.forEach { (header, itemPrefix, bitmaps) ->
             if (bitmaps.isNotEmpty()) {
                 parts.put(JSONObject().put("text", header))
                 bitmaps.forEachIndexed { idx, bmp ->
-                    parts.put(JSONObject().put("text", "[$itemPrefix Page ${idx + 1}]"))
-                    val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                    parts.put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject()
-                                .put("mimeType", "image/jpeg")
-                                .put("data", b64),
-                        )
-                    )
+                    if (!bmp.isRecycled) {
+                        parts.put(JSONObject().put("text", "[$itemPrefix Page ${idx + 1}]"))
+                        parts.put(encodeBitmapInlinePart(bmp, quality))
+                    }
                 }
             }
         }
@@ -96,16 +102,30 @@ object GeminiRestClient {
 
     fun buildRestCandidateModels(preferredModelId: String): List<String> {
         val mapped = when (preferredModelId) {
-            "gemini-4-hydrogen" -> listOf(preferredModelId, "gemini-2.5-pro", "gemini-2.5-flash")
-            "gemini-3.8-flash" -> listOf(preferredModelId, "gemini-2.5-flash", "gemini-2.5-pro")
-            "gemini-3.5-flash-lite" -> listOf(preferredModelId, "gemini-2.5-flash-lite", "gemini-2.5-flash")
-            else -> listOf(preferredModelId, "gemini-2.5-flash", "gemini-2.5-flash-lite")
+            "gemini-4-hydrogen" -> listOf(
+                "gemini-3.1-pro-preview",
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview",
+            )
+            "gemini-3.8-flash" -> listOf(
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview",
+            )
+            "gemini-3.5-flash-lite" -> listOf(
+                "gemini-3.1-flash-lite-preview",
+                "gemini-3-flash-preview",
+            )
+            else -> listOf(
+                preferredModelId,
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview",
+            )
         }
         return mapped.distinct()
     }
 
     private fun isRetryableStatus(statusCode: Int): Boolean =
-        statusCode == 429 || statusCode == 503 || statusCode == 504
+        statusCode == 429 || statusCode == 500 || statusCode == 502 || statusCode == 503 || statusCode == 504
 
     suspend fun generateTtsAudio(
         apiKey: String,
@@ -327,7 +347,21 @@ object GeminiRestClient {
                     if (!trimmed.startsWith("data:")) continue
                     val jsonStr = trimmed.removePrefix("data:").trim()
                     if (jsonStr.isEmpty() || jsonStr == "[DONE]") continue
-                    val delta = runCatching { extractTextFromCandidateJson(JSONObject(jsonStr)) }.getOrDefault("")
+                    val delta = runCatching {
+                        val chunkObj = JSONObject(jsonStr)
+                        val chunkError = chunkObj.optJSONObject("error")?.optString("message", "").orEmpty()
+                        if (chunkError.isNotBlank()) {
+                            throw GeminiRestException(400, chunkError)
+                        }
+                        val blockReason = chunkObj.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+                        if (blockReason.isNotBlank() && accumulated.isEmpty()) {
+                            throw GeminiRestException(400, "Response blocked by safety policy ($blockReason).")
+                        }
+                        extractTextFromCandidateJson(chunkObj)
+                    }.getOrElse { err ->
+                        if (err is GeminiRestException) throw err
+                        ""
+                    }
                     if (delta.isNotEmpty()) {
                         accumulated.append(delta)
                         withContext(Dispatchers.Main) {
@@ -335,6 +369,9 @@ object GeminiRestClient {
                         }
                     }
                 }
+            }
+            if (accumulated.isEmpty()) {
+                throw GeminiRestException(502, "Gemini returned an empty stream for model $modelId.")
             }
             accumulated.toString()
         } finally {

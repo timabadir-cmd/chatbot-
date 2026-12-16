@@ -1,10 +1,13 @@
 package com.example
 
+import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.AiLegalRepository
 import com.example.data.model.JudicialTemplateType
+import com.example.util.ZemeniNotificationHelper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -19,6 +22,14 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("Zemeni ዘመናይ", appName)
+  }
+
+  @Test
+  fun `notification helper creates alert channel`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    ZemeniNotificationHelper.ensureChannel(context)
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assertNotNull(manager.getNotificationChannel(ZemeniNotificationHelper.CHANNEL_ID))
   }
 
   @Test

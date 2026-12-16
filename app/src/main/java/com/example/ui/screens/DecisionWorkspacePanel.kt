@@ -147,6 +147,8 @@ fun DecisionWorkspacePanel(
     isGenerating: Boolean,
     isDirectDecisionGenerating: Boolean,
     isSpeaking: Boolean,
+    errorMessage: String? = null,
+    onDismissError: () -> Unit = {},
     onNewCaseClick: () -> Unit,
     onMetaChange: (CaseJudicialMeta) -> Unit,
     onVoiceTargetChange: (VoiceDictationTarget) -> Unit,
@@ -198,6 +200,14 @@ fun DecisionWorkspacePanel(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (!errorMessage.isNullOrBlank()) {
+            InlineErrorBanner(
+                message = errorMessage,
+                dismissLabel = strings.dismissErrorLabel,
+                onDismiss = onDismissError,
+            )
+        }
+
         // 1. CASE METADATA + EMBEDDED VOICE DICTATION CARD (Screenshot 2)
         Surface(
             shape = RoundedCornerShape(18.dp),

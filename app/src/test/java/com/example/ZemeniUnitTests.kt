@@ -4,6 +4,7 @@ import com.example.data.ai.GeminiRestClient
 import com.example.data.ai.JudicialTemplates
 import com.example.data.model.AppLanguage
 import com.example.data.model.CaseJudicialMeta
+import com.example.data.model.DraftGrade
 import com.example.data.model.DraftType
 import com.example.data.model.JudicialTemplateType
 import com.example.data.model.LegalCase
@@ -11,6 +12,7 @@ import com.example.data.model.StyleDoc
 import com.example.ui.i18n.ZemeniI18n
 import com.example.ui.viewmodel.ZemeniTab
 import com.example.util.AmharicNormalizer
+import com.example.util.ArchivePrecedentMatcher
 import com.example.util.LegalSearchScope
 import com.example.voice.PreparedAudio
 import com.example.voice.parseSampleRateFromMime
@@ -20,6 +22,7 @@ import com.example.voice.preparePlayableAudio
 import com.example.voice.splitZemenaiChunks
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -220,7 +223,18 @@ class ZemeniUnitTests {
     @Test
     fun geminiRestClient_mapsModelIdsAndNewStringsExist() {
         val hydrogenCandidates = GeminiRestClient.buildRestCandidateModels("gemini-4-hydrogen")
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"), hydrogenCandidates)
+        assertEquals(
+            listOf("gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"),
+            hydrogenCandidates,
+        )
+        assertEquals(
+            listOf("gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"),
+            GeminiRestClient.buildRestCandidateModels("gemini-3.8-flash"),
+        )
+        assertEquals(
+            listOf("gemini-3.1-flash-lite-preview", "gemini-3-flash-preview"),
+            GeminiRestClient.buildRestCandidateModels("gemini-3.5-flash-lite"),
+        )
 
         val am = ZemeniI18n.get(AppLanguage.AMHARIC)
         val en = ZemeniI18n.get(AppLanguage.ENGLISH)
@@ -236,5 +250,63 @@ class ZemeniUnitTests {
         assertTrue(en.saveToArchiveMenuBtn.isNotBlank())
         assertTrue(en.savedToArchivesSuccessNotice.isNotBlank())
         assertTrue(en.savedToArchivesBadge.isNotBlank())
+
+        assertTrue(am.chatWorkspaceSyncFormat.contains("%1\$d"))
+        assertTrue(am.notificationsLabel.isNotBlank())
+        assertTrue(am.notificationsAllowBtn.isNotBlank())
+        assertTrue(am.notificationDecisionReadyTitle.isNotBlank())
+        assertTrue(en.chatWorkspaceSyncFormat.contains("%1\$d"))
+        assertTrue(en.notificationsLabel.isNotBlank())
+        assertTrue(en.notificationsAllowBtn.isNotBlank())
+        assertTrue(en.notificationDecisionReadyTitle.isNotBlank())
+    }
+
+    @Test
+    fun archivePrecedentMatcher_findsSimilarNonStyleArchiveAndExtractsReasoning() {
+        val padding = "የከሳሽና የተከሳሽ የመጀመሪያ መግለጫዎችና የችሎት አመጣጥ መረጃዎች በዝርዝር ቀርበዋል። ".repeat(55)
+        val civilDoc = StyleDoc(
+            id = "land",
+            name = "ፍ/መ/ቁ 8810 — የመሬት ይዞታና የውል አለመግባባት",
+            caseType = "ፍትሐብሔር",
+            styleReference = false,
+            content = "$padding\nየፍርድ ቤቱ ምርመራና የሕግ ትንታኔ፡ ፍርድ ቤቱ በፍትሐብሔር ሕግ ቁጥር 1195 እና 1731 መሠረት የይዞታ ማረጋገጫ ደብተር ያለው ወገን ሕጋዊ ባለመብት መሆኑን መርምሮ አረጋግጧል።\nውሳኔ፡ የከሳሽ ክስ ተቀባይነት አግኝቷል።",
+        )
+        val unrelatedDoc = StyleDoc(
+            id = "criminal",
+            name = "ወ/መ/ቁ 401 — የትራፊክ አደጋ",
+            caseType = "ወንጀል",
+            styleReference = true,
+            content = "የፍርድ ቤቱ ምርመራ፡ የትራፊክ አደጋና የፍጥነት ወሰን መጣስ።",
+        )
+        val activeCase = LegalCase(
+            id = "active_1",
+            title = "ፍ/መ/ቁ 9120",
+            category = "ፍትሐብሔር",
+            draft = "must be excluded",
+        )
+        val pastExcellentCase = LegalCase(
+            id = "excellent",
+            title = "ፍ/መ/ቁ 7712 — የይዞታ ማረጋገጫ",
+            category = "ፍትሐብሔር",
+            archived = true,
+            draftGrade = DraftGrade.EXCELLENT.name,
+            draft = "የፍርድ ቤቱ ምርመራ፡ በይዞታ ማረጋገጫ ደብተርና በፍትሐብሔር ሕግ ቁጥር 1195 መሠረት ተወስኗል።",
+        )
+
+        val bundle = ArchivePrecedentMatcher.match(
+            activeCaseId = "active_1",
+            activeCategory = "ፍትሐብሔር",
+            caseQueryText = "የመሬት ይዞታ ማረጋገጫ ደብተር ክርክር በፍትሐብሔር ሕግ 1195",
+            allStyleDocs = listOf(unrelatedDoc, civilDoc),
+            allCases = listOf(activeCase, pastExcellentCase),
+        )
+
+        assertTrue(bundle.styleExemplars.any { it.id == "case_excellent" && it.isExcellentCase })
+        assertFalse(bundle.similarPrecedents.any { it.id == "case_active_1" })
+        assertTrue(bundle.similarPrecedents.any { it.id == "doc_land" })
+
+        val matchedLand = bundle.similarPrecedents.first { it.id == "doc_land" }
+        assertTrue(matchedLand.legalReasoningExcerpt.contains("ምርመራ"))
+        assertTrue(matchedLand.legalReasoningExcerpt.contains("1195"))
     }
 }

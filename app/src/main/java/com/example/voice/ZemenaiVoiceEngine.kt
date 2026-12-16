@@ -50,13 +50,10 @@ private const val TTS_REQUEST_TIMEOUT_MS = 28_000L
 private const val AUDIO_CACHE_LIMIT = 12
 
 private val FIREBASE_TTS_MODELS = listOf(
-    "gemini-3.8-flash-tts",
-    "gemini-2.5-flash-preview-tts",
     "gemini-3.1-flash-tts-preview",
+    "gemini-3.8-flash-tts",
 )
 private val REST_TTS_MODELS = listOf(
-    "gemini-3.8-flash-tts",
-    "gemini-2.5-flash-preview-tts",
     "gemini-3.1-flash-tts-preview",
 )
 

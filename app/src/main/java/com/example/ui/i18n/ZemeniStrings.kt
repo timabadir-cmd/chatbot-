@@ -271,6 +271,21 @@ data class WorkspaceZemeniStrings(
     val saveToArchiveMenuBtn: String,
     val savedToArchivesSuccessNotice: String,
     val savedToArchivesBadge: String,
+    val chatWorkspaceSyncFormat: String,
+    val chatWorkspaceSyncEmpty: String,
+    val chatBackToWorkspaceBtn: String,
+    val chatDraftSyncedBadge: String,
+    val chatAnalyzeWorkspacePhotosChip: String,
+    val chatAnalyzeWorkspacePhotosPrompt: String,
+    val chatReviewDraftChip: String,
+    val chatReviewDraftPrompt: String,
+    val notificationsLabel: String,
+    val notificationsEnabledBadge: String,
+    val notificationsAllowBtn: String,
+    val notificationsOpenSettingsBtn: String,
+    val notificationDecisionReadyTitle: String,
+    val notificationDecisionReadyBodyFormat: String,
+    val dismissErrorLabel: String,
 )
 
 data class ZemeniStrings(
@@ -543,6 +558,21 @@ data class ZemeniStrings(
     val saveToArchiveMenuBtn get() = workspace.saveToArchiveMenuBtn
     val savedToArchivesSuccessNotice get() = workspace.savedToArchivesSuccessNotice
     val savedToArchivesBadge get() = workspace.savedToArchivesBadge
+    val chatWorkspaceSyncFormat get() = workspace.chatWorkspaceSyncFormat
+    val chatWorkspaceSyncEmpty get() = workspace.chatWorkspaceSyncEmpty
+    val chatBackToWorkspaceBtn get() = workspace.chatBackToWorkspaceBtn
+    val chatDraftSyncedBadge get() = workspace.chatDraftSyncedBadge
+    val chatAnalyzeWorkspacePhotosChip get() = workspace.chatAnalyzeWorkspacePhotosChip
+    val chatAnalyzeWorkspacePhotosPrompt get() = workspace.chatAnalyzeWorkspacePhotosPrompt
+    val chatReviewDraftChip get() = workspace.chatReviewDraftChip
+    val chatReviewDraftPrompt get() = workspace.chatReviewDraftPrompt
+    val notificationsLabel get() = workspace.notificationsLabel
+    val notificationsEnabledBadge get() = workspace.notificationsEnabledBadge
+    val notificationsAllowBtn get() = workspace.notificationsAllowBtn
+    val notificationsOpenSettingsBtn get() = workspace.notificationsOpenSettingsBtn
+    val notificationDecisionReadyTitle get() = workspace.notificationDecisionReadyTitle
+    val notificationDecisionReadyBodyFormat get() = workspace.notificationDecisionReadyBodyFormat
+    val dismissErrorLabel get() = workspace.dismissErrorLabel
 }
 
 object ZemeniI18n {
@@ -622,9 +652,9 @@ object ZemeniI18n {
             settingsTitle = "የዘመናይ • Zemeni ቅንብር",
             languageLabel = "ቋንቋ (Language)",
             modelLabel = "የ AI ሞዴል (Gemini)",
-            modelHydrogenLabel = "gemini-4-hydrogen (የተመከረ — ፈጣንና ጥልቅ)",
-            modelFlashLiteLabel = "gemini-3.5-flash-lite (በጣም ፈጣን)",
-            modelFlashLabel = "gemini-3.8-flash (ጥልቅ ትንተና)",
+            modelHydrogenLabel = "Gemini 4 Hydrogen / 3.1 Pro (የተመከረ — ፈጣንና ጥልቅ)",
+            modelFlashLiteLabel = "Gemini 3.5 / 3.1 Flash-Lite (በጣም ፈጣን)",
+            modelFlashLabel = "Gemini 3.8 / 3.0 Flash (ጥልቅ ትንተና)",
             courtNameLabel = "የፍርድ ቤት / የችሎት መለያ",
             courtNameHint = "ለምሳሌ፡ የሐረሪ ከፍተኛ ፍርድ ቤት",
             accountLabel = "የተገናኘ መለያ",
@@ -820,6 +850,21 @@ object ZemeniI18n {
             saveToArchiveMenuBtn = "ወደ መዝገብ ቤት አስቀምጥ",
             savedToArchivesSuccessNotice = "ውሳኔው/ብይኑ በተሳካ ሁኔታ ወደ መዝገብ ቤት (Archives) እና የስልት መማሪያ ተቀምጧል።",
             savedToArchivesBadge = "በመዝገብ ቤት ተቀምጧል ✓",
+            chatWorkspaceSyncFormat = "ከመዝገብ ቤት Workspace ጋር ተናቧል • %1\$d ፎቶ • %2\$d ሰነድ",
+            chatWorkspaceSyncEmpty = "ከመዝገብ እና ረቂቅ (Workspace) ጋር ቀጥታ ተገናኝቷል",
+            chatBackToWorkspaceBtn = "ወደ መዝገብ ተመለስ",
+            chatDraftSyncedBadge = "ረቂቅ ዝግጁ",
+            chatAnalyzeWorkspacePhotosChip = "የመዝገብ ፎቶዎችንና ሰነዶችን መርምር",
+            chatAnalyzeWorkspacePhotosPrompt = "በመዝገብ እና ረቂቅ (Workspace) ውስጥ የተጫኑትን የከሳሽ፣ የተከሳሽ እና የምስክሮች ፎቶዎች፣ ሰነዶችና ማስታወሻዎች በሙሉ በዝርዝር መርምረህ ዋና ፍሬ ነገሮችን እና ጭብጦችን ግለጽልኝ።",
+            chatReviewDraftChip = "የአሁኑን ረቂቅ ገምግም",
+            chatReviewDraftPrompt = "በመዝገብ እና ረቂቅ (Workspace) ውስጥ ያለውን የአሁኑን ረቂቅ በአጻጻፍ ስልቴና በማህደር ተመሳሳይ መዝገቦች የሕግ ትንታኔ መሠረት ገምግመህ ማሻሻያ ሀሳብ ስጠኝ።",
+            notificationsLabel = "የመተግበሪያ ማሳወቂያዎች (Notifications)",
+            notificationsEnabledBadge = "ተፈቅዷል ✓",
+            notificationsAllowBtn = "ማሳወቂያ ፍቀድ (Allow)",
+            notificationsOpenSettingsBtn = "የስልክ ቅንብር ክፈት",
+            notificationDecisionReadyTitle = "ዘመናይ • ውሳኔ / ብይን ዝግጁ ሆኗል",
+            notificationDecisionReadyBodyFormat = "የመዝገብ %1\$s ረቂቅ ተዘጋጅቶ ተቀምጧል። ለማየት ይንኩ።",
+            dismissErrorLabel = "ዝጋ",
         ),
     )
 
@@ -894,9 +939,9 @@ object ZemeniI18n {
             settingsTitle = "Zemeni Settings",
             languageLabel = "Language",
             modelLabel = "Gemini AI Model",
-            modelHydrogenLabel = "gemini-4-hydrogen (Recommended — Fast & Capable)",
-            modelFlashLiteLabel = "gemini-3.5-flash-lite (Ultra Fast)",
-            modelFlashLabel = "gemini-3.8-flash (Deep Analysis)",
+            modelHydrogenLabel = "Gemini 4 Hydrogen / 3.1 Pro (Recommended — Fast & Capable)",
+            modelFlashLiteLabel = "Gemini 3.5 / 3.1 Flash-Lite (Ultra Fast)",
+            modelFlashLabel = "Gemini 3.8 / 3.0 Flash (Deep Analysis)",
             courtNameLabel = "Court / Bench Identifier",
             courtNameHint = "e.g. Federal High Court",
             accountLabel = "Signed-in Account",
@@ -1092,6 +1137,21 @@ object ZemeniI18n {
             saveToArchiveMenuBtn = "Save to Archives (ወደ መዝገብ ቤት አስቀምጥ)",
             savedToArchivesSuccessNotice = "Decision saved to Archives & Style References successfully.",
             savedToArchivesBadge = "Saved in Archives ✓",
+            chatWorkspaceSyncFormat = "Synced with Workspace • %1\$d photos • %2\$d docs",
+            chatWorkspaceSyncEmpty = "Live synced with Case & Draft Workspace",
+            chatBackToWorkspaceBtn = "Workspace",
+            chatDraftSyncedBadge = "Draft Ready",
+            chatAnalyzeWorkspacePhotosChip = "Analyze Workspace Files & Photos",
+            chatAnalyzeWorkspacePhotosPrompt = "Inspect all Plaintiff, Defendant, and Witness photos, uploaded PDF/DOCX files, and notes currently in my Case & Draft Workspace, then summarize the key facts, claims, defenses, and framed legal issues.",
+            chatReviewDraftChip = "Review Active Draft",
+            chatReviewDraftPrompt = "Review the current decision/ruling draft in my Workspace against my writing style blueprint and matched archive precedents, and suggest improvements.",
+            notificationsLabel = "App Notifications (Decisions & Alerts)",
+            notificationsEnabledBadge = "Allowed ✓",
+            notificationsAllowBtn = "Allow Notifications",
+            notificationsOpenSettingsBtn = "Open System Settings",
+            notificationDecisionReadyTitle = "Zemeni • Decision Draft Ready",
+            notificationDecisionReadyBodyFormat = "Draft for %1\$s is ready. Tap to review.",
+            dismissErrorLabel = "Dismiss",
         ),
     )
 }
