@@ -13,6 +13,9 @@ import com.example.ui.i18n.ZemeniI18n
 import com.example.ui.viewmodel.ZemeniTab
 import com.example.util.AmharicNormalizer
 import com.example.util.ArchivePrecedentMatcher
+import com.example.util.CourtDecisionData
+import com.example.util.CourtDecisionDocxExporter
+import com.example.util.CourtHeaderType
 import com.example.util.LegalSearchScope
 import com.example.voice.PreparedAudio
 import com.example.voice.parseSampleRateFromMime
@@ -25,8 +28,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
 
 class ZemeniUnitTests {
 
@@ -308,5 +313,88 @@ class ZemeniUnitTests {
         val matchedLand = bundle.similarPrecedents.first { it.id == "doc_land" }
         assertTrue(matchedLand.legalReasoningExcerpt.contains("ምርመራ"))
         assertTrue(matchedLand.legalReasoningExcerpt.contains("1195"))
+    }
+
+    @Test
+    fun courtDecisionDocxExporter_producesValidOoxmlWithExactMarginsFontAndLayout() {
+        assertEquals("ውሳኔ_ፍ-መ-ቁ-33143.docx", CourtDecisionDocxExporter.suggestedFileName("ፍ/መ/ቁ-33143"))
+        assertEquals("ውሳኔ_33143.docx", CourtDecisionDocxExporter.suggestedFileName("33143"))
+
+        val data = CourtDecisionData(
+            caseNumber = "33143",
+            date = "12/04/2019 ዓ.ም",
+            judges = listOf("አብራሂም ረሺድ፣", "ኑህ መሀመድ፣", "ቲማጅ አ/ቃድር"),
+            plaintiffs = listOf("ከሳሽ፤ አቶ አበበ <ጠበቃ>"),
+            defendants = listOf("ተከሳሽ፤ ወ/ሮ ፋጡማ"),
+            headerType = CourtHeaderType.JUDGMENT,
+            bodyParagraphs = listOf("የከሳሽና የተከሳሽ ክርክር ቀርቧል።"),
+            issues = listOf("ውሉ ሕጋዊ ነው ወይ?"),
+            analysisAfterIssues = listOf("በፍትሐብሔር ሕግ 1731 መሠረት ተመርምሯል።"),
+            decisionItems = listOf("የከሳሽ ክስ ተቀባይነት አግኝቷል።"),
+            closingLines = listOf("መዝገቡ ተዘግቷል፤ ወደ መዝገብ ቤት ይመለስ።"),
+        )
+
+        val bytes = CourtDecisionDocxExporter.buildDocxBytes(data)
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
+        assertTrue(entries.containsKey("word/styles.xml"))
+        assertTrue(entries.containsKey("word/numbering.xml"))
+        assertTrue(entries.containsKey("word/document.xml"))
+
+        val docXml = entries.getValue("word/document.xml")
+        assertTrue(docXml.contains("Power Geez Unicode1"))
+        assertTrue(docXml.contains("""<w:sz w:val="24"/>"""))
+        assertTrue(docXml.contains("""w:top="2880""""))
+        assertTrue(docXml.contains("""w:bottom="1440""""))
+        assertTrue(docXml.contains("""w:left="1008""""))
+        assertTrue(docXml.contains("""w:right="1008""""))
+        assertTrue(docXml.contains("የመ/ቁ: 33143"))
+        assertTrue(docXml.contains("ቀን: 12/04/2019 ዓ.ም"))
+        assertTrue(docXml.contains("ዳኞች፤"))
+        assertTrue(docXml.contains("&lt;ጠበቃ&gt;"))
+        assertTrue(docXml.contains("መዝገቡ የተቀጠረው ለውሳኔ ሲሆን ተመርምሮ የሚከተለው ተወስኗል።"))
+        assertTrue(docXml.contains("ፍ ር ድ"))
+        assertTrue(docXml.contains("ው ሳ ኔ"))
+        assertTrue(docXml.contains("""<w:numId w:val="1"/>"""))
+        assertTrue(docXml.contains("የማይነበብ የዳኞች ፊርማ አለበት።"))
+
+        val parsed = CourtDecisionDocxExporter.parseFromDraft(
+            rawDraft = """
+                የመ/ቁ: 33143
+                ቀን: 12/04/2019 ዓ.ም
+                ዳኞች፤
+                አብራሂም ረሺድ
+                ኑህ መሀመድ
+                ከሳሽ፤ አቶ አበበ
+                ተከሳሽ፤ ወ/ሮ ፋጡማ
+                ፍ ር ድ
+                የክርክሩ አጭር ይዘት።
+                ጭብጦች:
+                - የውል መፍረስ ጉዳይ
+                ፍርድ ቤቱ መርምሮታል።
+                ው ሳ ኔ
+                - ክሱ ተቀባይነት አግኝቷል።
+                መዝገቡ ተዘግቷል፤ ወደ መዝገብ ቤት ይመለስ።
+            """.trimIndent(),
+            meta = null,
+            activeCase = LegalCase(id = "c1", title = "33143"),
+            fallbackDraftType = DraftType.JUDGMENT,
+        )
+        assertEquals("33143", parsed.caseNumber)
+        assertEquals(CourtHeaderType.JUDGMENT, parsed.headerType)
+        assertEquals(listOf("አብራሂም ረሺድ፣", "ኑህ መሀመድ"), parsed.judges)
+        assertEquals(listOf("የውል መፍረስ ጉዳይ"), parsed.issues)
+        assertEquals(listOf("ክሱ ተቀባይነት አግኝቷል።"), parsed.decisionItems)
+        assertEquals(listOf("መዝገቡ ተዘግቷል፤ ወደ መዝገብ ቤት ይመለስ።"), parsed.closingLines)
     }
 }

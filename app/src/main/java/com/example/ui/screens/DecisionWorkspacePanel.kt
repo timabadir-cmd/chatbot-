@@ -179,6 +179,7 @@ fun DecisionWorkspacePanel(
     onSpeakDraft: () -> Unit,
     onCopyDraft: () -> Unit,
     onExportTxt: () -> Unit,
+    onExportDocx: () -> Unit = {},
     onExportLockedPdf: () -> Unit,
     onOpenWordSheet: () -> Unit,
     onSaveDraft: () -> Unit,
@@ -1002,6 +1003,15 @@ fun DecisionWorkspacePanel(
                             label = strings.exportTxtButton,
                             onClick = onExportTxt,
                         )
+                        if (draftText.isNotBlank()) {
+                            SecondaryActionButton(
+                                icon = Icons.Filled.Description,
+                                label = strings.exportDocxButton,
+                                isCyan = true,
+                                onClick = onExportDocx,
+                                modifier = Modifier.testTag("export_docx_btn"),
+                            )
+                        }
                         SecondaryActionButton(
                             icon = Icons.Filled.PictureAsPdf,
                             label = strings.exportLockedPdfButton,

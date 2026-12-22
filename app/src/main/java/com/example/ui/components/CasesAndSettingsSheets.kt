@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -110,11 +111,63 @@ fun CasesPanelContent(
     onExportCaseTxt: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCases = remember(cases, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            cases
+        } else {
+            cases.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.category.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
+        // Brand Sidebar Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ZemeniPrismBadge(size = 38.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = strings.appTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ZemeniGoldLight,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = String.format(Locale.getDefault(), strings.sidebarCasesCountFormat, cases.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ZemeniCyanLight,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = ZemeniCyanSoft,
+                border = BorderStroke(1.dp, ZemeniCyanBorder),
+            ) {
+                Text(
+                    text = "${cases.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ZemeniCyanLight,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(
@@ -138,13 +191,54 @@ fun CasesPanelContent(
                 )
             }
 
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = ZemeniCyanLight,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Filled.Clear,
+                                contentDescription = strings.cancelButton,
+                                tint = ZemeniTextMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                },
+                placeholder = {
+                    Text(
+                        text = strings.sidebarSearchHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZemeniTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = ZemeniTextMain),
+                shape = RoundedCornerShape(12.dp),
+                colors = zemeniFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sidebar_search_input"),
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
                     onClick = onExportJson,
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, ZemeniBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -159,7 +253,7 @@ fun CasesPanelContent(
                 }
                 OutlinedButton(
                     onClick = onImportJson,
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, ZemeniBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -176,7 +270,7 @@ fun CasesPanelContent(
 
             OutlinedButton(
                 onClick = onExportCaseTxt,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, ZemeniCyanBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -197,7 +291,7 @@ fun CasesPanelContent(
             contentPadding = PaddingValues(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(cases, key = { it.id }) { legalCase ->
+            items(filteredCases, key = { it.id }) { legalCase ->
                 val active = legalCase.id == activeCaseId
                 val dateText = remember(legalCase.updatedAt) {
                     val ts = legalCase.updatedAt?.toDate() ?: Date()
@@ -212,21 +306,31 @@ fun CasesPanelContent(
                     shape = RoundedCornerShape(12.dp),
                     color = if (active) ZemeniGoldSoft else ZemeniBgSurface,
                     border = BorderStroke(
-                        width = 1.dp,
+                        width = if (active) 1.25.dp else 1.dp,
                         color = if (active) ZemeniGold else ZemeniBorder,
                     ),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(start = 0.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Active Docket Accent Bar
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                                .background(if (active) ZemeniGold else ZemeniBorder.copy(alpha = 0.4f))
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = legalCase.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = if (active) ZemeniGoldLight else ZemeniTextMain,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -234,7 +338,7 @@ fun CasesPanelContent(
                             Text(
                                 text = "${legalCase.category} • $dateText",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ZemeniTextMuted,
+                                color = if (active) ZemeniCyanLight.copy(alpha = 0.85f) else ZemeniTextMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -242,7 +346,6 @@ fun CasesPanelContent(
                         if (cases.size > 1) {
                             IconButton(
                                 onClick = { onDeleteCaseRequest(legalCase) },
-                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.DeleteOutline,

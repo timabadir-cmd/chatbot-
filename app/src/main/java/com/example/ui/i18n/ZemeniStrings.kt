@@ -286,6 +286,12 @@ data class WorkspaceZemeniStrings(
     val notificationDecisionReadyTitle: String,
     val notificationDecisionReadyBodyFormat: String,
     val dismissErrorLabel: String,
+    val exportDocxButton: String,
+    val docxExportedNotice: String,
+    val docxExportFailedNotice: String,
+    val sidebarSearchHint: String,
+    val sidebarCasesCountFormat: String,
+    val chatUserLabel: String,
 )
 
 data class ZemeniStrings(
@@ -573,6 +579,12 @@ data class ZemeniStrings(
     val notificationDecisionReadyTitle get() = workspace.notificationDecisionReadyTitle
     val notificationDecisionReadyBodyFormat get() = workspace.notificationDecisionReadyBodyFormat
     val dismissErrorLabel get() = workspace.dismissErrorLabel
+    val exportDocxButton get() = workspace.exportDocxButton
+    val docxExportedNotice get() = workspace.docxExportedNotice
+    val docxExportFailedNotice get() = workspace.docxExportFailedNotice
+    val sidebarSearchHint get() = workspace.sidebarSearchHint
+    val sidebarCasesCountFormat get() = workspace.sidebarCasesCountFormat
+    val chatUserLabel get() = workspace.chatUserLabel
 }
 
 object ZemeniI18n {
@@ -865,6 +877,12 @@ object ZemeniI18n {
             notificationDecisionReadyTitle = "ዘመናይ • ውሳኔ / ብይን ዝግጁ ሆኗል",
             notificationDecisionReadyBodyFormat = "የመዝገብ %1\$s ረቂቅ ተዘጋጅቶ ተቀምጧል። ለማየት ይንኩ።",
             dismissErrorLabel = "ዝጋ",
+            exportDocxButton = "Word (.docx)",
+            docxExportedNotice = "የፍርድ ቤት ውሳኔ Word (.docx) በ Power Geez Unicode1 (12pt) ተቀምጧል።",
+            docxExportFailedNotice = "የ Word (.docx) ሰነድ መላክ አልተቻለም።",
+            sidebarSearchHint = "መዝገብ ቁጥር ወይም ርዕስ ፈልግ...",
+            sidebarCasesCountFormat = "%1\$d መዝገቦች",
+            chatUserLabel = "ዳኛ",
         ),
     )
 
@@ -1152,6 +1170,12 @@ object ZemeniI18n {
             notificationDecisionReadyTitle = "Zemeni • Decision Draft Ready",
             notificationDecisionReadyBodyFormat = "Draft for %1\$s is ready. Tap to review.",
             dismissErrorLabel = "Dismiss",
+            exportDocxButton = "Word (.docx)",
+            docxExportedNotice = "Court decision Word (.docx) exported (Power Geez Unicode1, 12pt).",
+            docxExportFailedNotice = "Failed to export Word (.docx) document.",
+            sidebarSearchHint = "Filter docket or title...",
+            sidebarCasesCountFormat = "%1\$d cases",
+            chatUserLabel = "Judge",
         ),
     )
 }

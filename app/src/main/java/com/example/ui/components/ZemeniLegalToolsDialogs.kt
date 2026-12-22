@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -179,6 +180,8 @@ fun WordLikeDocxSheetDialog(
     fileName: String,
     content: String,
     closeLabel: String,
+    exportDocxLabel: String = "Word (.docx)",
+    onExportDocx: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val blocks = remember(content) { parseWordSheetBlocks(content) }
@@ -212,7 +215,7 @@ fun WordLikeDocxSheetDialog(
                             .background(ModalToolbarDark)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = fileName,
@@ -224,9 +227,36 @@ fun WordLikeDocxSheetDialog(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (onExportDocx != null) {
+                            Button(
+                                onClick = onExportDocx,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ModalGoldAccent,
+                                    contentColor = Color(0xFF090D16),
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("docx_sheet_export_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = exportDocxLabel,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = exportDocxLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = EthiopicFontFamily,
+                                )
+                            }
+                        }
                         Surface(
                             modifier = Modifier
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onDismiss)
                                 .testTag("docx_sheet_close_btn"),

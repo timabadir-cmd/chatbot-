@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Summarize
@@ -560,15 +561,30 @@ private fun EmptyChatPlaceholder(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.padding(28.dp),
+        modifier = modifier
+            .widthIn(max = 420.dp)
+            .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        ZemeniPrismBadge(size = 58.dp)
-        Spacer(modifier = Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .size(104.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(ZemeniGold.copy(alpha = 0.24f), Color.Transparent)
+                    )
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            ZemeniPrismBadge(size = 82.dp)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = strings.emptyChatTitle,
             style = MaterialTheme.typography.titleMedium,
             color = ZemeniGoldLight,
+            fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -591,86 +607,130 @@ private fun ChatBubble(
 ) {
     val isUser = message.roleEnum() == MessageRole.USER
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (isUser) 28.dp else 0.dp,
+                end = if (isUser) 0.dp else 20.dp,
+            ),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
     ) {
-        Surface(
-            modifier = Modifier.widthIn(max = 560.dp),
-            shape = RoundedCornerShape(
-                topStart = 16.dp,
-                topEnd = 16.dp,
-                bottomStart = if (isUser) 16.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 16.dp,
-            ),
-            color = if (isUser) ZemeniBgElevated else ZemeniBgSurface.copy(alpha = 0.94f),
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isUser) ZemeniCyanBorder else ZemeniGoldBorder,
-            ),
-            tonalElevation = if (isUser) 2.dp else 4.dp,
+        if (!isUser) {
+            ZemeniPrismBadge(size = 30.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                if (message.attachmentCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = ZemeniCyanSoft,
-                        border = BorderStroke(1.dp, ZemeniCyanBorder),
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Text(
+                text = if (isUser) strings.chatUserLabel else strings.navChatMenu,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isUser) ZemeniCyanLight.copy(alpha = 0.85f) else ZemeniGoldLight.copy(alpha = 0.88f),
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Surface(
+                modifier = Modifier.widthIn(max = 580.dp),
+                shape = RoundedCornerShape(
+                    topStart = 18.dp,
+                    topEnd = 18.dp,
+                    bottomStart = if (isUser) 18.dp else 4.dp,
+                    bottomEnd = if (isUser) 4.dp else 18.dp,
+                ),
+                color = if (isUser) ZemeniBgElevated else ZemeniBgSurface.copy(alpha = 0.96f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isUser) ZemeniCyanBorder else ZemeniGoldBorder,
+                ),
+                shadowElevation = if (isUser) 2.dp else 5.dp,
+                tonalElevation = if (isUser) 2.dp else 4.dp,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (message.attachmentCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZemeniCyanSoft,
+                            border = BorderStroke(1.dp, ZemeniCyanBorder),
+                            modifier = Modifier.padding(bottom = 8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.PhotoCamera,
-                                contentDescription = strings.photoButton,
-                                tint = ZemeniCyanLight,
-                                modifier = Modifier.size(14.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhotoCamera,
+                                    contentDescription = strings.photoButton,
+                                    tint = ZemeniCyanLight,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "${message.attachmentCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ZemeniCyanLight,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = ZemeniTextMain,
+                    )
+
+                    if (!isUser && message.text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BubbleActionChip(
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                label = if (isSpeaking) strings.stopReadingButton else strings.readAloudButton,
+                                onClick = onSpeak,
                             )
-                            Text(
-                                text = "${message.attachmentCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ZemeniCyanLight,
+                            BubbleActionChip(
+                                icon = Icons.Filled.Summarize,
+                                label = strings.toSummaryButton,
+                                onClick = onToSummary,
+                            )
+                            BubbleActionChip(
+                                icon = Icons.Filled.Description,
+                                label = strings.toDraftButton,
+                                onClick = onToDraft,
+                            )
+                            BubbleActionChip(
+                                icon = Icons.Filled.ContentCopy,
+                                label = strings.copyButton,
+                                onClick = onCopy,
                             )
                         }
                     }
                 }
+            }
+        }
 
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = ZemeniTextMain,
+        if (isUser) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(ZemeniCyanSoft)
+                    .border(1.dp, ZemeniCyanBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = strings.chatUserLabel,
+                    tint = ZemeniCyanLight,
+                    modifier = Modifier.size(17.dp),
                 )
-
-                if (!isUser && message.text.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        BubbleActionChip(
-                            icon = Icons.AutoMirrored.Filled.VolumeUp,
-                            label = if (isSpeaking) strings.stopReadingButton else strings.readAloudButton,
-                            onClick = onSpeak,
-                        )
-                        BubbleActionChip(
-                            icon = Icons.Filled.Summarize,
-                            label = strings.toSummaryButton,
-                            onClick = onToSummary,
-                        )
-                        BubbleActionChip(
-                            icon = Icons.Filled.Description,
-                            label = strings.toDraftButton,
-                            onClick = onToDraft,
-                        )
-                        BubbleActionChip(
-                            icon = Icons.Filled.ContentCopy,
-                            label = strings.copyButton,
-                            onClick = onCopy,
-                        )
-                    }
-                }
             }
         }
     }
@@ -682,16 +742,22 @@ private fun StreamingBotBubble(
     statusLabel: String,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 20.dp),
         horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
     ) {
+        ZemeniPrismBadge(size = 30.dp)
+        Spacer(modifier = Modifier.width(8.dp))
         Surface(
-            modifier = Modifier.widthIn(max = 560.dp),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
-            color = ZemeniBgSurface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, ZemeniGold),
+            modifier = Modifier.widthIn(max = 580.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp),
+            color = ZemeniBgSurface.copy(alpha = 0.96f),
+            border = BorderStroke(1.2.dp, ZemeniGold),
+            shadowElevation = 5.dp,
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -705,6 +771,7 @@ private fun StreamingBotBubble(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = ZemeniGoldLight,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 if (text.isNotBlank()) {
@@ -732,6 +799,7 @@ private fun QuickPromptChip(
 ) {
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),
@@ -808,7 +876,8 @@ private fun BubbleActionChip(
 ) {
     Surface(
         modifier = Modifier
-            .heightIn(min = 34.dp)
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
@@ -816,9 +885,9 @@ private fun BubbleActionChip(
         border = BorderStroke(1.dp, ZemeniBorder),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = icon,

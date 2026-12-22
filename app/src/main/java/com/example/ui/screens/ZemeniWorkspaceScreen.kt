@@ -135,6 +135,8 @@ import com.example.ui.theme.ZemeniTextMuted
 import com.example.ui.viewmodel.StreamLoadState
 import com.example.ui.viewmodel.ZemeniTab
 import com.example.ui.viewmodel.ZemeniViewModel
+import com.example.util.CourtDecisionData
+import com.example.util.CourtDecisionDocxExporter
 import com.example.util.LockedPdfExporter
 import com.example.util.LockedPdfPayload
 import com.example.util.ZemeniNotificationHelper
@@ -501,6 +503,23 @@ fun ZemeniWorkspaceScreen(
         }
     }
 
+    // Native Ethiopian Court Decision Word (.docx) Export via SAF
+    var pendingDocxData by remember { mutableStateOf<CourtDecisionData?>(null) }
+    val createDocxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(CourtDecisionDocxExporter.DOCX_MIME_TYPE)
+    ) { uri ->
+        val payload = pendingDocxData
+        pendingDocxData = null
+        if (uri != null && payload != null) {
+            scope.launch {
+                val ok = CourtDecisionDocxExporter.writeDocxToUri(context, uri, payload)
+                viewModel.showNotice(
+                    if (ok) strings.docxExportedNotice else strings.docxExportFailedNotice
+                )
+            }
+        }
+    }
+
     val importJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -730,6 +749,13 @@ fun ZemeniWorkspaceScreen(
                                         onExportTxt = {
                                             pendingExportContent = viewModel.buildDraftTxtExport()
                                             createExportDocLauncher.launch("zemeni_draft.txt")
+                                        },
+                                        onExportDocx = {
+                                            val data = viewModel.buildCurrentCourtDecisionData()
+                                            pendingDocxData = data
+                                            createDocxLauncher.launch(
+                                                CourtDecisionDocxExporter.suggestedFileName(data.caseNumber)
+                                            )
                                         },
                                         onExportLockedPdf = {
                                             pendingPdfPayload = viewModel.buildCurrentDraftPdfPayload()
@@ -1020,6 +1046,14 @@ fun ZemeniWorkspaceScreen(
             fileName = title,
             content = content,
             closeLabel = strings.wordSheetCloseBtn,
+            exportDocxLabel = strings.exportDocxButton,
+            onExportDocx = {
+                val data = viewModel.buildCourtDecisionDataFromText(title, content)
+                pendingDocxData = data
+                createDocxLauncher.launch(
+                    CourtDecisionDocxExporter.suggestedFileName(data.caseNumber)
+                )
+            },
             onDismiss = { wordSheetDoc = null },
         )
     }

@@ -24,6 +24,8 @@ import com.example.data.preferences.KnownGoogleAccount
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.ui.i18n.ZemeniI18n
 import com.example.util.AttachedCaseDocument
+import com.example.util.CourtDecisionData
+import com.example.util.CourtDecisionDocxExporter
 import com.example.util.DocumentImportHelper
 import com.example.util.ExtractedDocumentInput
 import com.example.util.LockedPdfPayload
@@ -2132,6 +2134,31 @@ class ZemeniViewModel(
             documentLabel = docLabel,
             gradeBadge = gradeText,
             bodyText = s.draftEditorText,
+        )
+    }
+
+    fun buildCurrentCourtDecisionData(): CourtDecisionData {
+        val active = currentActiveCase()
+        val s = _uiState.value
+        return CourtDecisionDocxExporter.parseFromDraft(
+            rawDraft = s.draftEditorText,
+            meta = activeCaseMeta(),
+            activeCase = active,
+            fallbackDraftType = s.selectedDraftType,
+        )
+    }
+
+    fun buildCourtDecisionDataFromText(title: String, content: String): CourtDecisionData {
+        val active = currentActiveCase()
+        val s = _uiState.value
+        val docMeta = activeCaseMeta().copy(
+            fileNumber = activeCaseMeta().fileNumber.ifBlank { title },
+        )
+        return CourtDecisionDocxExporter.parseFromDraft(
+            rawDraft = content,
+            meta = docMeta,
+            activeCase = active,
+            fallbackDraftType = s.selectedDraftType,
         )
     }
 
