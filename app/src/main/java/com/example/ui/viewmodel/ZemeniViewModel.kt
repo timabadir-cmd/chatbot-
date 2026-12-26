@@ -27,7 +27,15 @@ import com.example.util.AttachedCaseDocument
 import com.example.util.CourtDecisionData
 import com.example.util.CourtDecisionDocxExporter
 import com.example.util.DocumentImportHelper
+import com.example.util.DraftHistoryStack
+import com.example.util.DraftVersionEntry
+import com.example.util.EthiopianCalendarHelper
+import com.example.util.EthiopianDate
 import com.example.util.ExtractedDocumentInput
+import com.example.util.HearingReminder
+import com.example.util.HearingReminderManager
+import com.example.util.ImageScanProcessor
+import com.example.util.LocalOfflineCache
 import com.example.util.LockedPdfPayload
 import com.example.util.ZemeniNotificationHelper
 import com.example.voice.ZemenaiVoiceController
@@ -135,6 +143,15 @@ data class ZemeniUiState(
     val devicePasscode: String = "",
     val isPasscodeLocked: Boolean = false,
     val isOnline: Boolean = true,
+    val enhanceDocumentScan: Boolean = true,
+    val preparedPhotoCount: Int = 0,
+    val draftHistoryRevision: Int = 0,
+    val canUndoDraft: Boolean = false,
+    val canRedoDraft: Boolean = false,
+    val hearingReminders: List<HearingReminder> = emptyList(),
+    val offlineCachedCases: List<LegalCase> = emptyList(),
+    val offlineCachedStyleDocs: List<StyleDoc> = emptyList(),
+    val usingOfflineCache: Boolean = false,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
 )
@@ -147,8 +164,14 @@ class ZemeniViewModel(
     appContext: Context,
 ) : ViewModel() {
 
+    private val appCtx: Context = appContext.applicationContext
+    private val draftHistories = mutableMapOf<String, DraftHistoryStack>()
+    private var lastChatStreamUiPushMs: Long = 0L
+    private var lastDraftStreamUiPushMs: Long = 0L
+    private var lastSnapshotSaveMs: Long = 0L
+
     private val voiceController = ZemenaiVoiceController(
-        appContext = appContext.applicationContext,
+        appContext = appCtx,
         scope = viewModelScope,
     )
     val voiceState: StateFlow<ZemenaiVoiceState> = voiceController.state
@@ -240,6 +263,42 @@ class ZemeniViewModel(
 
     init {
         viewModelScope.launch {
+            val snap = LocalOfflineCache.loadSnapshot(appCtx)
+            val savedReminders = HearingReminderManager.loadReminders(appCtx)
+            _uiState.update { cur ->
+                cur.copy(
+                    offlineCachedCases = snap.cases,
+                    offlineCachedStyleDocs = snap.styleDocs,
+                    usingOfflineCache = snap.cases.isNotEmpty() || snap.styleDocs.isNotEmpty(),
+                    hearingReminders = savedReminders,
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            combine(casesState, styleDocsState) { c, s -> c to s }.collect { (c, s) ->
+                val cList = (c as? StreamLoadState.Success)?.data
+                val sList = (s as? StreamLoadState.Success)?.data
+                if (cList != null || sList != null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastSnapshotSaveMs >= 8_000L || lastSnapshotSaveMs == 0L) {
+                        lastSnapshotSaveMs = now
+                        val casesToSave = cList ?: _uiState.value.offlineCachedCases
+                        val docsToSave = sList ?: _uiState.value.offlineCachedStyleDocs
+                        LocalOfflineCache.saveSnapshot(appCtx, casesToSave, docsToSave)
+                        _uiState.update { cur ->
+                            cur.copy(
+                                offlineCachedCases = casesToSave,
+                                offlineCachedStyleDocs = docsToSave,
+                                usingOfflineCache = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { local ->
                 voiceController.setCustomApiKey(local.geminiApiKey)
                 val shouldLock = if (!hasInitializedPasscodeGate) {
@@ -312,12 +371,16 @@ class ZemeniViewModel(
                         selectCase(active.id)
                     } else if (active != null && active.id != syncedCaseId) {
                         syncedCaseId = active.id
+                        recordDraftHistory(active.id, "Loaded", active.draft)
                         _uiState.update {
                             it.copy(
                                 summaryDraft = active.summary,
                                 draftEditorText = active.draft,
                                 selectedDraftType = active.draftTypeEnum(),
                                 selectedDraftGrade = active.draftGradeEnum(),
+                                draftHistoryRevision = it.draftHistoryRevision + 1,
+                                canUndoDraft = historyFor(active.id).canUndo(),
+                                canRedoDraft = historyFor(active.id).canRedo(),
                             )
                         }
                     } else if (active == null && selectedId.isNotBlank()) {
@@ -345,17 +408,23 @@ class ZemeniViewModel(
     }
 
     fun selectCase(caseId: String) {
-        val cases = (casesState.value as? StreamLoadState.Success)?.data.orEmpty()
+        val cases = (casesState.value as? StreamLoadState.Success)?.data
+            ?: _uiState.value.offlineCachedCases
         val chosen = cases.firstOrNull { it.id == caseId }
         syncedCaseId = caseId
+        val initialDraft = chosen?.draft ?: ""
+        recordDraftHistory(caseId, "Opened", initialDraft)
         _uiState.update {
             it.copy(
                 activeCaseId = caseId,
                 summaryDraft = chosen?.summary ?: "",
-                draftEditorText = chosen?.draft ?: "",
+                draftEditorText = initialDraft,
                 selectedDraftType = chosen?.draftTypeEnum() ?: it.selectedDraftType,
                 selectedDraftGrade = chosen?.draftGradeEnum() ?: DraftGrade.NONE,
                 caseReadiness = null,
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = historyFor(caseId).canUndo(),
+                canRedoDraft = historyFor(caseId).canRedo(),
             )
         }
         viewModelScope.launch {
@@ -507,7 +576,7 @@ class ZemeniViewModel(
         }
         return CaseJudicialMeta(
             fileNumber = active?.title.orEmpty(),
-            ethiopianDate = JudicialTemplates.approximateEthiopianDateString(),
+            ethiopianDate = EthiopianCalendarHelper.todayEthiopian().formatted(),
             templateType = defaultTemplate,
             judges = listOf(JudicialTemplates.DEFAULT_JUDGE),
             judgeDirection = "",
@@ -565,11 +634,42 @@ class ZemeniViewModel(
         _uiState.update { it.copy(witnessNotesInput = text) }
     }
 
+    private fun preProcessPendingImagesAsync(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val enhance = _uiState.value.enhanceDocumentScan
+        viewModelScope.launch {
+            ImageScanProcessor.preProcessImages(appCtx, uris, enhance)
+            refreshPreparedPhotoCount()
+        }
+    }
+
+    private fun refreshPreparedPhotoCount() {
+        val s = _uiState.value
+        val total = s.plaintiffPendingImages.size +
+            s.defendantPendingImages.size +
+            s.witnessPendingImages.size +
+            s.chatPendingImages.size
+        _uiState.update { it.copy(preparedPhotoCount = total) }
+    }
+
+    fun toggleEnhanceDocumentScan(enabled: Boolean) {
+        _uiState.update { it.copy(enhanceDocumentScan = enabled) }
+        val s = _uiState.value
+        val allUris = (s.plaintiffPendingImages + s.defendantPendingImages + s.witnessPendingImages + s.chatPendingImages).distinct()
+        if (allUris.isNotEmpty()) {
+            viewModelScope.launch {
+                ImageScanProcessor.preProcessImages(appCtx, allUris, enabled)
+                refreshPreparedPhotoCount()
+            }
+        }
+    }
+
     fun addPlaintiffImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         _uiState.update { cur ->
             cur.copy(plaintiffPendingImages = (cur.plaintiffPendingImages + uris).distinct().take(15))
         }
+        preProcessPendingImagesAsync(uris)
     }
 
     fun removePlaintiffImage(index: Int) {
@@ -578,6 +678,7 @@ class ZemeniViewModel(
             if (index in list.indices) list.removeAt(index)
             cur.copy(plaintiffPendingImages = list)
         }
+        refreshPreparedPhotoCount()
     }
 
     fun addPlaintiffAttachments(context: Context, uris: List<Uri>) {
@@ -599,6 +700,7 @@ class ZemeniViewModel(
                     .take(10),
             )
         }
+        preProcessPendingImagesAsync(imgUris)
     }
 
     fun removePlaintiffDoc(index: Int) {
@@ -614,6 +716,7 @@ class ZemeniViewModel(
         _uiState.update { cur ->
             cur.copy(defendantPendingImages = (cur.defendantPendingImages + uris).distinct().take(15))
         }
+        preProcessPendingImagesAsync(uris)
     }
 
     fun removeDefendantImage(index: Int) {
@@ -622,6 +725,7 @@ class ZemeniViewModel(
             if (index in list.indices) list.removeAt(index)
             cur.copy(defendantPendingImages = list)
         }
+        refreshPreparedPhotoCount()
     }
 
     fun addDefendantAttachments(context: Context, uris: List<Uri>) {
@@ -643,6 +747,7 @@ class ZemeniViewModel(
                     .take(10),
             )
         }
+        preProcessPendingImagesAsync(imgUris)
     }
 
     fun removeDefendantDoc(index: Int) {
@@ -658,6 +763,7 @@ class ZemeniViewModel(
         _uiState.update { cur ->
             cur.copy(witnessPendingImages = (cur.witnessPendingImages + uris).distinct().take(15))
         }
+        preProcessPendingImagesAsync(uris)
     }
 
     fun removeWitnessImage(index: Int) {
@@ -666,6 +772,7 @@ class ZemeniViewModel(
             if (index in list.indices) list.removeAt(index)
             cur.copy(witnessPendingImages = list)
         }
+        refreshPreparedPhotoCount()
     }
 
     fun addWitnessAttachments(context: Context, uris: List<Uri>) {
@@ -687,6 +794,7 @@ class ZemeniViewModel(
                     .take(10),
             )
         }
+        preProcessPendingImagesAsync(imgUris)
     }
 
     fun removeWitnessDoc(index: Int) {
@@ -802,6 +910,7 @@ class ZemeniViewModel(
         _uiState.update { cur ->
             cur.copy(chatPendingImages = (cur.chatPendingImages + uris).distinct().take(10))
         }
+        preProcessPendingImagesAsync(uris)
     }
 
     fun removeChatImage(index: Int) {
@@ -810,6 +919,7 @@ class ZemeniViewModel(
             if (index in list.indices) list.removeAt(index)
             cur.copy(chatPendingImages = list)
         }
+        refreshPreparedPhotoCount()
     }
 
     fun addSummaryImages(uris: List<Uri>) {
@@ -817,6 +927,7 @@ class ZemeniViewModel(
         _uiState.update { cur ->
             cur.copy(summaryPendingImages = (cur.summaryPendingImages + uris).distinct().take(10))
         }
+        preProcessPendingImagesAsync(uris)
     }
 
     fun removeSummaryImage(index: Int) {
@@ -1101,8 +1212,14 @@ class ZemeniViewModel(
             val defendantBitmaps = mutableListOf<android.graphics.Bitmap>()
             val witnessBitmaps = mutableListOf<android.graphics.Bitmap>()
             try {
-                imageUris.forEach { uri ->
-                    aiRepo.decodeAndCompressBitmap(context, uri)?.let { chatBitmaps.add(it) }
+                if (imageUris.isNotEmpty()) {
+                    chatBitmaps.addAll(
+                        ImageScanProcessor.loadPreparedOrDecode(
+                            context = context,
+                            uris = imageUris,
+                            enhanceScan = snapshot.enhanceDocumentScan,
+                        )
+                    )
                 }
                 val extractedP = gatherSectionInputs(
                     context = context,
@@ -1181,8 +1298,13 @@ class ZemeniViewModel(
                     chatBitmaps = chatBitmaps,
                     customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
-                    _uiState.update { it.copy(streamingChatText = partial) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastChatStreamUiPushMs >= 65L) {
+                        lastChatStreamUiPushMs = now
+                        _uiState.update { it.copy(streamingChatText = partial) }
+                    }
                 }
+                _uiState.update { it.copy(streamingChatText = reply) }
 
                 if (reply.isNotBlank()) {
                     firestoreRepo.addMessage(
@@ -1263,8 +1385,14 @@ class ZemeniViewModel(
         targetBitmaps: MutableList<android.graphics.Bitmap>,
         maxPdfPagesPerDoc: Int = 6,
     ): String {
-        imageUris.forEach { uri ->
-            aiRepo.decodeAndCompressBitmap(context, uri)?.let { targetBitmaps.add(it) }
+        if (imageUris.isNotEmpty()) {
+            targetBitmaps.addAll(
+                ImageScanProcessor.loadPreparedOrDecode(
+                    context = context,
+                    uris = imageUris,
+                    enhanceScan = _uiState.value.enhanceDocumentScan,
+                )
+            )
         }
         if (docItems.isEmpty()) return ""
         val extracted = DocumentImportHelper.extractDocuments(
@@ -1449,15 +1577,23 @@ class ZemeniViewModel(
                     recentMessages = recentMsgs,
                     customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
-                    _uiState.update { it.copy(draftEditorText = partial) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastDraftStreamUiPushMs >= 65L) {
+                        lastDraftStreamUiPushMs = now
+                        _uiState.update { it.copy(draftEditorText = partial) }
+                    }
                 }
 
                 if (directDraft.isNotBlank()) {
+                    recordDraftHistory(caseId, "AI Direct Draft", directDraft)
                     _uiState.update {
                         it.copy(
                             draftEditorText = directDraft,
                             selectedDraftType = meta.templateType.draftType,
                             snackbarMessage = strings.savedNotice,
+                            draftHistoryRevision = it.draftHistoryRevision + 1,
+                            canUndoDraft = historyFor(caseId).canUndo(),
+                            canRedoDraft = historyFor(caseId).canRedo(),
                         )
                     }
                     firestoreRepo.updateCaseFields(
@@ -1543,7 +1679,15 @@ class ZemeniViewModel(
         viewModelScope.launch {
             val bitmaps = mutableListOf<android.graphics.Bitmap>()
             try {
-                imagesToProcess.mapNotNullTo(bitmaps) { aiRepo.decodeAndCompressBitmap(context, it) }
+                if (imagesToProcess.isNotEmpty()) {
+                    bitmaps.addAll(
+                        ImageScanProcessor.loadPreparedOrDecode(
+                            context = context,
+                            uris = imagesToProcess,
+                            enhanceScan = snapshot.enhanceDocumentScan,
+                        )
+                    )
+                }
                 val resultText = aiRepo.streamCaseSummary(
                     preferredModel = snapshot.model,
                     language = snapshot.language,
@@ -1584,11 +1728,20 @@ class ZemeniViewModel(
         val caseId = _uiState.value.activeCaseId
         val strings = ZemeniI18n.get(_uiState.value.language)
         if (caseId.isBlank()) return
+        val draftText = _uiState.value.draftEditorText
+        recordDraftHistory(caseId, "Manual Save", draftText)
+        _uiState.update {
+            it.copy(
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = historyFor(caseId).canUndo(),
+                canRedoDraft = historyFor(caseId).canRedo(),
+            )
+        }
         viewModelScope.launch {
             firestoreRepo.updateCaseFields(
                 userId = currentUserId,
                 caseId = caseId,
-                draft = _uiState.value.draftEditorText,
+                draft = draftText,
                 draftType = _uiState.value.selectedDraftType,
             ).onSuccess {
                 _uiState.update { it.copy(snackbarMessage = strings.savedNotice) }
@@ -1598,18 +1751,141 @@ class ZemeniViewModel(
         }
     }
 
+    private fun historyFor(caseId: String): DraftHistoryStack =
+        draftHistories.getOrPut(caseId) { DraftHistoryStack(maxEntries = 15) }
+
+    private fun recordDraftHistory(caseId: String, label: String, text: String) {
+        if (caseId.isBlank()) return
+        historyFor(caseId).push(label = label, text = text)
+    }
+
+    fun activeDraftHistory(): List<DraftVersionEntry> {
+        val caseId = _uiState.value.activeCaseId
+        return if (caseId.isBlank()) emptyList() else historyFor(caseId).snapshot()
+    }
+
+    fun activeDraftHistoryIndex(): Int {
+        val caseId = _uiState.value.activeCaseId
+        return if (caseId.isBlank()) -1 else historyFor(caseId).currentIndex()
+    }
+
+    fun undoDraft() {
+        val caseId = _uiState.value.activeCaseId
+        if (caseId.isBlank()) return
+        val stack = historyFor(caseId)
+        val entry = stack.undo() ?: return
+        _uiState.update {
+            it.copy(
+                draftEditorText = entry.text,
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = stack.canUndo(),
+                canRedoDraft = stack.canRedo(),
+            )
+        }
+    }
+
+    fun redoDraft() {
+        val caseId = _uiState.value.activeCaseId
+        if (caseId.isBlank()) return
+        val stack = historyFor(caseId)
+        val entry = stack.redo() ?: return
+        _uiState.update {
+            it.copy(
+                draftEditorText = entry.text,
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = stack.canUndo(),
+                canRedoDraft = stack.canRedo(),
+            )
+        }
+    }
+
+    fun restoreDraftVersion(index: Int) {
+        val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        if (caseId.isBlank()) return
+        val stack = historyFor(caseId)
+        val entry = stack.jumpTo(index) ?: return
+        _uiState.update {
+            it.copy(
+                draftEditorText = entry.text,
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = stack.canUndo(),
+                canRedoDraft = stack.canRedo(),
+                snackbarMessage = strings.historyRestoredNotice,
+            )
+        }
+    }
+
+    fun insertSnippetIntoDraft(snippet: String) {
+        val caseId = _uiState.value.activeCaseId
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val current = _uiState.value.draftEditorText
+        if (caseId.isNotBlank() && current.isNotBlank()) {
+            recordDraftHistory(caseId, "Before Citation", current)
+        }
+        val merged = if (current.isBlank()) snippet else "$current\n\n$snippet"
+        if (caseId.isNotBlank()) {
+            recordDraftHistory(caseId, "Added Citation", merged)
+        }
+        _uiState.update {
+            it.copy(
+                draftEditorText = merged,
+                draftHistoryRevision = it.draftHistoryRevision + 1,
+                canUndoDraft = if (caseId.isBlank()) false else historyFor(caseId).canUndo(),
+                canRedoDraft = if (caseId.isBlank()) false else historyFor(caseId).canRedo(),
+                snackbarMessage = strings.citationsInsertedNotice,
+            )
+        }
+    }
+
+    fun addHearingReminder(
+        caseNumber: String,
+        ethDate: EthiopianDate,
+        hour24: Int,
+        minute: Int,
+        note: String,
+    ) {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val triggerAt = EthiopianCalendarHelper.toEpochMillis(ethDate, hour24, minute)
+        val rem = HearingReminder(
+            id = "rem_${System.currentTimeMillis()}",
+            caseNumber = caseNumber.ifBlank { "—" },
+            ethiopianDateText = ethDate.formatted(),
+            hour24 = hour24.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            note = note,
+            triggerAtMillis = triggerAt,
+        )
+        val updated = (_uiState.value.hearingReminders + rem).sortedBy { it.triggerAtMillis }
+        _uiState.update { it.copy(hearingReminders = updated, snackbarMessage = strings.reminderSavedNotice) }
+        HearingReminderManager.scheduleAlarm(appCtx, rem)
+        viewModelScope.launch {
+            HearingReminderManager.saveReminders(appCtx, updated)
+        }
+    }
+
+    fun deleteHearingReminder(reminderId: String) {
+        val strings = ZemeniI18n.get(_uiState.value.language)
+        val updated = _uiState.value.hearingReminders.filterNot { it.id == reminderId }
+        _uiState.update { it.copy(hearingReminders = updated, snackbarMessage = strings.reminderDeletedNotice) }
+        HearingReminderManager.cancelAlarm(appCtx, reminderId)
+        viewModelScope.launch {
+            HearingReminderManager.saveReminders(appCtx, updated)
+        }
+    }
+
     private fun styleReferenceDocs(): List<StyleDoc> =
-        (styleDocsState.value as? StreamLoadState.Success)?.data
-            ?.filter { it.styleReference }
-            .orEmpty()
+        allArchiveDocs().filter { it.styleReference }
 
     private fun allArchiveDocs(): List<StyleDoc> =
-        (styleDocsState.value as? StreamLoadState.Success)?.data.orEmpty()
+        (styleDocsState.value as? StreamLoadState.Success)?.data
+            ?: _uiState.value.offlineCachedStyleDocs
 
-    private fun allArchiveCases(excludeCaseId: String? = null): List<LegalCase> =
-        (casesState.value as? StreamLoadState.Success)?.data
-            ?.filter { it.id != excludeCaseId && (it.draft.isNotBlank() || it.summary.isNotBlank()) }
-            .orEmpty()
+    private fun allArchiveCases(excludeCaseId: String? = null): List<LegalCase> {
+        val base = (casesState.value as? StreamLoadState.Success)?.data
+            ?: _uiState.value.offlineCachedCases
+        return base.filter { it.id != excludeCaseId && (it.draft.isNotBlank() || it.summary.isNotBlank()) }
+    }
 
     private fun excellentCases(): List<LegalCase> =
         (casesState.value as? StreamLoadState.Success)?.data
@@ -1647,10 +1923,22 @@ class ZemeniViewModel(
                     recentMessages = recentMsgs,
                     customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
-                    _uiState.update { it.copy(draftEditorText = partial) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastDraftStreamUiPushMs >= 65L) {
+                        lastDraftStreamUiPushMs = now
+                        _uiState.update { it.copy(draftEditorText = partial) }
+                    }
                 }
                 if (draftText.isNotBlank()) {
-                    _uiState.update { it.copy(draftEditorText = draftText) }
+                    recordDraftHistory(caseId, "AI Draft", draftText)
+                    _uiState.update {
+                        it.copy(
+                            draftEditorText = draftText,
+                            draftHistoryRevision = it.draftHistoryRevision + 1,
+                            canUndoDraft = historyFor(caseId).canUndo(),
+                            canRedoDraft = historyFor(caseId).canRedo(),
+                        )
+                    }
                     firestoreRepo.updateCaseFields(
                         userId = currentUserId,
                         caseId = caseId,
@@ -1714,9 +2002,15 @@ class ZemeniViewModel(
                     refinementInstruction = instruction,
                     customApiKey = snapshot.geminiApiKey,
                 ) { partial ->
-                    _uiState.update { it.copy(draftEditorText = partial) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastDraftStreamUiPushMs >= 65L) {
+                        lastDraftStreamUiPushMs = now
+                        _uiState.update { it.copy(draftEditorText = partial) }
+                    }
                 }
                 if (revisedDraft.isNotBlank()) {
+                    recordDraftHistory(caseId, "Before Refine", snapshot.draftEditorText)
+                    recordDraftHistory(caseId, "AI Refined", revisedDraft)
                     val turn = DraftRefineTurn(
                         id = "${System.currentTimeMillis()}",
                         instruction = instruction,
@@ -1727,6 +2021,9 @@ class ZemeniViewModel(
                         cur.copy(
                             draftEditorText = revisedDraft,
                             draftRefineTurnsByCase = cur.draftRefineTurnsByCase + (caseId to (existing + turn)),
+                            draftHistoryRevision = cur.draftHistoryRevision + 1,
+                            canUndoDraft = historyFor(caseId).canUndo(),
+                            canRedoDraft = historyFor(caseId).canRedo(),
                         )
                     }
                     firestoreRepo.updateCaseFields(

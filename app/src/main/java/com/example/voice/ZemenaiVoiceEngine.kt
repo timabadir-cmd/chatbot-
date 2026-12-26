@@ -38,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -48,6 +49,8 @@ private const val DEFAULT_VOICE_NAME = "Charon"
 private const val DEFAULT_MAX_CHUNK_LENGTH = 450
 private const val TTS_REQUEST_TIMEOUT_MS = 28_000L
 private const val AUDIO_CACHE_LIMIT = 12
+private const val DISK_AUDIO_CACHE_DIR = "tts_audio_cache"
+private const val DISK_AUDIO_CACHE_LIMIT = 60
 
 private val FIREBASE_TTS_MODELS = listOf(
     "gemini-3.1-flash-tts-preview",
@@ -671,6 +674,17 @@ class ZemenaiVoiceController(
             audioCache[cacheKey]?.let { return it }
         }
 
+        // Check persistent disk cache before hitting network
+        val diskHit = withContext(Dispatchers.IO) {
+            readFromDiskCache(cacheKey)
+        }
+        if (diskHit != null) {
+            synchronized(audioCache) {
+                audioCache[cacheKey] = diskHit
+            }
+            return diskHit
+        }
+
         val (rawBytes, mimeType) = if (activeKey.isNotBlank()) {
             fetchViaRestApiKey(activeKey, chunkText)
         } else {
@@ -681,7 +695,79 @@ class ZemenaiVoiceController(
         synchronized(audioCache) {
             audioCache[cacheKey] = prepared
         }
+        withContext(Dispatchers.IO) {
+            writeToDiskCache(cacheKey, prepared)
+        }
         return prepared
+    }
+
+    private fun ttsCacheDir(): File = File(appContext.cacheDir, DISK_AUDIO_CACHE_DIR).apply {
+        if (!exists()) mkdirs()
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (b in digest) {
+                val i = b.toInt() and 0xFF
+                if (i < 0x10) append('0')
+                append(Integer.toHexString(i))
+            }
+        }
+    }
+
+    private fun readFromDiskCache(cacheKey: String): PreparedAudio? {
+        return runCatching {
+            val dir = ttsCacheDir()
+            val prefix = "${sha256Hex(cacheKey)}."
+            val match = dir.listFiles { f -> f.isFile && f.name.startsWith(prefix) && !f.name.endsWith(".tmp") }
+                ?.firstOrNull() ?: return null
+            val bytes = match.readBytes()
+            if (bytes.isEmpty()) return null
+            match.setLastModified(System.currentTimeMillis())
+            val suffix = match.name.removePrefix(prefix)
+            when {
+                suffix.startsWith("pcm_") -> {
+                    val sampleRate = suffix.removePrefix("pcm_").toIntOrNull()?.coerceIn(8000, 48000) ?: 24000
+                    PreparedAudio.Pcm16(bytes, sampleRate)
+                }
+                suffix.startsWith("enc_") -> {
+                    val ext = suffix.removePrefix("enc_").ifBlank { "wav" }
+                    PreparedAudio.Encoded(bytes, ext)
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun writeToDiskCache(cacheKey: String, prepared: PreparedAudio) {
+        runCatching {
+            val dir = ttsCacheDir()
+            val hash = sha256Hex(cacheKey)
+            val fileName = when (prepared) {
+                is PreparedAudio.Pcm16 -> "$hash.pcm_${prepared.sampleRate}"
+                is PreparedAudio.Encoded -> "$hash.enc_${prepared.extension.ifBlank { "wav" }}"
+            }
+            val bytes = when (prepared) {
+                is PreparedAudio.Pcm16 -> prepared.pcmBytes
+                is PreparedAudio.Encoded -> prepared.bytes
+            }
+            if (bytes.isEmpty()) return
+            val target = File(dir, fileName)
+            val tmp = File(dir, "$fileName.tmp")
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            // Enforce bounded LRU cache size on disk
+            val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") }
+                ?.sortedBy { it.lastModified() } ?: return
+            if (files.size > DISK_AUDIO_CACHE_LIMIT) {
+                files.take(files.size - DISK_AUDIO_CACHE_LIMIT).forEach { it.delete() }
+            }
+        }
     }
 
     private suspend fun fetchViaRestApiKey(

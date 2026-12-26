@@ -32,7 +32,9 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -181,7 +183,11 @@ fun WordLikeDocxSheetDialog(
     content: String,
     closeLabel: String,
     exportDocxLabel: String = "Word (.docx)",
+    shareLabel: String = "Share",
+    printLabel: String = "Print",
     onExportDocx: (() -> Unit)? = null,
+    onShareDocx: (() -> Unit)? = null,
+    onPrint: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val blocks = remember(content) { parseWordSheetBlocks(content) }
@@ -251,6 +257,30 @@ fun WordLikeDocxSheetDialog(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = EthiopicFontFamily,
+                                )
+                            }
+                        }
+                        if (onShareDocx != null) {
+                            IconButton(
+                                onClick = onShareDocx,
+                                modifier = Modifier.testTag("docx_sheet_share_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = shareLabel,
+                                    tint = ModalGoldAccent,
+                                )
+                            }
+                        }
+                        if (onPrint != null) {
+                            IconButton(
+                                onClick = onPrint,
+                                modifier = Modifier.testTag("docx_sheet_print_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Print,
+                                    contentDescription = printLabel,
+                                    tint = ModalGoldAccent,
                                 )
                             }
                         }

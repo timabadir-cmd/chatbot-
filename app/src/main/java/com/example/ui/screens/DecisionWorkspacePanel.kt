@@ -32,13 +32,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddAlarm
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -46,16 +52,20 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -184,6 +194,21 @@ fun DecisionWorkspacePanel(
     onOpenWordSheet: () -> Unit,
     onSaveDraft: () -> Unit,
     onOpenFullChat: (String?) -> Unit,
+    enhanceDocumentScan: Boolean = true,
+    preparedPhotoCount: Int = 0,
+    canUndoDraft: Boolean = false,
+    canRedoDraft: Boolean = false,
+    reminderCount: Int = 0,
+    onToggleEnhanceScan: (Boolean) -> Unit = {},
+    onOpenEthDatePicker: () -> Unit = {},
+    onOpenReminders: () -> Unit = {},
+    onUndoDraft: () -> Unit = {},
+    onRedoDraft: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
+    onOpenCitations: () -> Unit = {},
+    onShareDocx: () -> Unit = {},
+    onSharePdf: () -> Unit = {},
+    onPrintPdf: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var judgesText by remember(activeCaseId) { mutableStateOf(meta.judges.joinToString("፣ ")) }
@@ -297,6 +322,18 @@ fun DecisionWorkspacePanel(
                         },
                         placeholder = { Text(strings.ethDateHint) },
                         singleLine = true,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = onOpenEthDatePicker,
+                                modifier = Modifier.testTag("meta_date_picker_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CalendarMonth,
+                                    contentDescription = strings.ethDatePickerTitle,
+                                    tint = ZemeniGoldLight,
+                                )
+                            }
+                        },
                         colors = zemeniFieldColors(),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = ZemeniTextMain),
                         shape = RoundedCornerShape(14.dp),
@@ -304,6 +341,36 @@ fun DecisionWorkspacePanel(
                             .weight(1f)
                             .testTag("meta_date_input"),
                     )
+                }
+
+                // Hearing reminders quick launcher
+                Surface(
+                    onClick = onOpenReminders,
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZemeniCyanSoft,
+                    border = BorderStroke(1.dp, ZemeniCyanBorder),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_hearing_reminders_btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddAlarm,
+                            contentDescription = strings.remindersBtn,
+                            tint = ZemeniCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (reminderCount > 0) "${strings.remindersBtn} ($reminderCount)" else strings.remindersBtn,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ZemeniCyanLight,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
 
                 Text(
@@ -575,6 +642,73 @@ fun DecisionWorkspacePanel(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Smart Document Scan Clean-up toggle chip + prepared photo badge
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            FilterChip(
+                selected = enhanceDocumentScan,
+                onClick = { onToggleEnhanceScan(!enhanceDocumentScan) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.AutoFixHigh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = {
+                    Text(
+                        text = strings.scanEnhanceLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = ZemeniGoldSoft,
+                    selectedLabelColor = ZemeniGoldLight,
+                    selectedLeadingIconColor = ZemeniGoldLight,
+                    labelColor = ZemeniTextMuted,
+                    iconColor = ZemeniTextMuted,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = enhanceDocumentScan,
+                    borderColor = ZemeniBorder,
+                    selectedBorderColor = ZemeniGoldBorder,
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("smart_scan_enhance_chip"),
+            )
+            if (preparedPhotoCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ZemeniSuccess.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ZemeniSuccess.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = ZemeniSuccess,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = String.format(Locale.getDefault(), strings.photosPreparedBadgeFormat, preparedPhotoCount),
+                            color = ZemeniSuccess,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -987,6 +1121,42 @@ fun DecisionWorkspacePanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        // Undo / Redo / History / Citations
+                        IconButton(
+                            onClick = onUndoDraft,
+                            enabled = canUndoDraft,
+                            modifier = Modifier.testTag("draft_undo_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = strings.undoBtn,
+                                tint = if (canUndoDraft) ZemeniGoldLight else ZemeniTextMuted.copy(alpha = 0.4f),
+                            )
+                        }
+                        IconButton(
+                            onClick = onRedoDraft,
+                            enabled = canRedoDraft,
+                            modifier = Modifier.testTag("draft_redo_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = strings.redoBtn,
+                                tint = if (canRedoDraft) ZemeniGoldLight else ZemeniTextMuted.copy(alpha = 0.4f),
+                            )
+                        }
+                        SecondaryActionButton(
+                            icon = Icons.Filled.History,
+                            label = strings.historyBtn,
+                            onClick = onOpenHistory,
+                            modifier = Modifier.testTag("draft_history_btn"),
+                        )
+                        SecondaryActionButton(
+                            icon = Icons.Filled.AutoStories,
+                            label = strings.citationsBtn,
+                            isCyan = true,
+                            onClick = onOpenCitations,
+                            modifier = Modifier.testTag("draft_citations_btn"),
+                        )
                         SecondaryActionButton(
                             icon = Icons.AutoMirrored.Filled.VolumeUp,
                             label = if (isSpeaking) strings.stopReadingButton else strings.readAloudButton,
@@ -1011,6 +1181,12 @@ fun DecisionWorkspacePanel(
                                 onClick = onExportDocx,
                                 modifier = Modifier.testTag("export_docx_btn"),
                             )
+                            SecondaryActionButton(
+                                icon = Icons.Filled.Share,
+                                label = strings.shareDocxBtn,
+                                onClick = onShareDocx,
+                                modifier = Modifier.testTag("share_docx_btn"),
+                            )
                         }
                         SecondaryActionButton(
                             icon = Icons.Filled.PictureAsPdf,
@@ -1020,6 +1196,18 @@ fun DecisionWorkspacePanel(
                             modifier = Modifier.testTag("export_locked_pdf_btn"),
                         )
                         if (draftText.isNotBlank()) {
+                            SecondaryActionButton(
+                                icon = Icons.Filled.Share,
+                                label = strings.sharePdfBtn,
+                                onClick = onSharePdf,
+                                modifier = Modifier.testTag("share_pdf_btn"),
+                            )
+                            SecondaryActionButton(
+                                icon = Icons.Filled.Print,
+                                label = strings.printButton,
+                                onClick = onPrintPdf,
+                                modifier = Modifier.testTag("print_pdf_btn"),
+                            )
                             SecondaryActionButton(
                                 icon = Icons.Filled.Visibility,
                                 label = strings.wordSheetOpenButton,

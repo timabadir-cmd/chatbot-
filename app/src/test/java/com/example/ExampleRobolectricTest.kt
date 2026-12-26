@@ -5,7 +5,13 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.AiLegalRepository
 import com.example.data.model.JudicialTemplateType
+import com.example.data.model.LegalCase
+import com.example.data.model.StyleDoc
+import com.example.util.HearingReminder
+import com.example.util.HearingReminderManager
+import com.example.util.LocalOfflineCache
 import com.example.util.ZemeniNotificationHelper
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -59,5 +65,44 @@ class ExampleRobolectricTest {
     )
     assertEquals(50, fallback.score)
     assertEquals(JudicialTemplateType.RULING, fallback.suggestedTemplate)
+  }
+
+  @Test
+  fun `hearing reminder manager persists and reloads reminders`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val items = listOf(
+      HearingReminder(
+        id = "rem_test_1",
+        caseNumber = "31513",
+        ethiopianDateText = "12/04/2019 ዓ.ም.",
+        hour24 = 9,
+        minute = 30,
+        note = "ለውሳኔ",
+        triggerAtMillis = 1_900_000_000_000L,
+      )
+    )
+    HearingReminderManager.saveReminders(context, items)
+    val loaded = HearingReminderManager.loadReminders(context)
+    assertEquals(1, loaded.size)
+    assertEquals("31513", loaded.first().caseNumber)
+    assertEquals("09:30", loaded.first().timeLabel)
+    assertEquals("ለውሳኔ", loaded.first().note)
+  }
+
+  @Test
+  fun `local offline cache persists and reloads cases and style docs`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val cases = listOf(
+      LegalCase(id = "c_1", title = "ፍ/መ/ቁ 1001", category = "ፍትሐብሔር", draft = "ረቂቅ ውሳኔ")
+    )
+    val docs = listOf(
+      StyleDoc(id = "d_1", name = "ናሙና 1", content = "የአጻጻፍ ናሙና", caseType = "ይግባኝ", styleReference = true)
+    )
+    LocalOfflineCache.saveSnapshot(context, cases, docs)
+    val snap = LocalOfflineCache.loadSnapshot(context)
+    assertEquals(1, snap.cases.size)
+    assertEquals("ፍ/መ/ቁ 1001", snap.cases.first().title)
+    assertEquals(1, snap.styleDocs.size)
+    assertEquals(true, snap.styleDocs.first().styleReference)
   }
 }

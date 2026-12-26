@@ -232,6 +232,30 @@ object ArchivePrecedentMatcher {
             normCand.contains(normActiveCategory)
     }
 
+    private data class IndexedCandidate(
+        val signature: Long,
+        val normText: String,
+        val tokens: Set<String>,
+    )
+
+    private val candidateIndexCache = java.util.concurrent.ConcurrentHashMap<String, IndexedCandidate>()
+
+    private fun getOrBuildIndex(candidate: ArchiveCandidate, docText: String): IndexedCandidate {
+        val signature = (docText.length.toLong() shl 32) or (docText.hashCode().toLong() and 0xFFFFFFFFL)
+        val cached = candidateIndexCache[candidate.id]
+        if (cached != null && cached.signature == signature) {
+            return cached
+        }
+        val norm = AmharicNormalizer.normalizeAmharic(docText)
+        val tokens = extractSubstantiveTokens(docText)
+        val built = IndexedCandidate(signature = signature, normText = norm, tokens = tokens)
+        if (candidateIndexCache.size > 400) {
+            candidateIndexCache.clear()
+        }
+        candidateIndexCache[candidate.id] = built
+        return built
+    }
+
     private fun scoreCandidate(
         candidate: ArchiveCandidate,
         normCategory: String,
@@ -249,8 +273,9 @@ object ArchivePrecedentMatcher {
         }
 
         val docText = "${candidate.title}\n${candidate.category}\n${candidate.content.take(9000)}"
-        val docNorm = AmharicNormalizer.normalizeAmharic(docText)
-        val docTokens = extractSubstantiveTokens(docText)
+        val indexed = getOrBuildIndex(candidate, docText)
+        val docNorm = indexed.normText
+        val docTokens = indexed.tokens
         if (docTokens.isEmpty() && docNorm.isBlank()) return score
 
         var matchedCount = 0

@@ -112,6 +112,10 @@ import com.example.ui.components.SettingsDialog
 import com.example.ui.components.WordLikeDocxSheetDialog
 import com.example.ui.components.ZemeniAmbientBackground
 import com.example.ui.components.ZemeniPrismBadge
+import com.example.ui.components.DraftVersionHistoryDialog
+import com.example.ui.components.EthiopianDatePickerDialog
+import com.example.ui.components.HearingRemindersDialog
+import com.example.ui.components.QuickCitationsDialog
 import com.example.ui.components.ZemenaiVoiceMiniBar
 import com.example.ui.components.ZemenaiVoiceReaderSheet
 import com.example.ui.i18n.ZemeniI18n
@@ -137,6 +141,7 @@ import com.example.ui.viewmodel.ZemeniTab
 import com.example.ui.viewmodel.ZemeniViewModel
 import com.example.util.CourtDecisionData
 import com.example.util.CourtDecisionDocxExporter
+import com.example.util.DocumentShareAndPrintHelper
 import com.example.util.LockedPdfExporter
 import com.example.util.LockedPdfPayload
 import com.example.util.ZemeniNotificationHelper
@@ -162,9 +167,9 @@ fun ZemeniWorkspaceScreen(
     val styleDocsLoad by viewModel.styleDocsState.collectAsStateWithLifecycle()
 
     val strings = ZemeniI18n.get(uiState.language)
-    val cases = (casesLoad as? StreamLoadState.Success)?.data.orEmpty()
+    val cases = (casesLoad as? StreamLoadState.Success)?.data ?: uiState.offlineCachedCases
     val messages = (messagesLoad as? StreamLoadState.Success)?.data.orEmpty()
-    val styleDocs = (styleDocsLoad as? StreamLoadState.Success)?.data.orEmpty()
+    val styleDocs = (styleDocsLoad as? StreamLoadState.Success)?.data ?: uiState.offlineCachedStyleDocs
     val activeCase = cases.firstOrNull { it.id == uiState.activeCaseId } ?: cases.firstOrNull()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -176,6 +181,10 @@ fun ZemeniWorkspaceScreen(
     var showLanguageMenu by remember { mutableStateOf(false) }
     var showLegalSearchDialog by remember { mutableStateOf(false) }
     var wordSheetDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showEthDatePicker by remember { mutableStateOf(false) }
+    var showDraftHistory by remember { mutableStateOf(false) }
+    var showRemindersDialog by remember { mutableStateOf(false) }
+    var showCitationsDialog by remember { mutableStateOf(false) }
 
     // Notification Channel & Runtime Permission Access (Android 13+)
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -773,6 +782,56 @@ fun ZemeniWorkspaceScreen(
                                                 viewModel.selectTab(ZemeniTab.CHAT)
                                             }
                                         },
+                                        enhanceDocumentScan = uiState.enhanceDocumentScan,
+                                        preparedPhotoCount = uiState.preparedPhotoCount,
+                                        canUndoDraft = uiState.canUndoDraft,
+                                        canRedoDraft = uiState.canRedoDraft,
+                                        reminderCount = uiState.hearingReminders.size,
+                                        onToggleEnhanceScan = viewModel::toggleEnhanceDocumentScan,
+                                        onOpenEthDatePicker = { showEthDatePicker = true },
+                                        onOpenReminders = { showRemindersDialog = true },
+                                        onUndoDraft = viewModel::undoDraft,
+                                        onRedoDraft = viewModel::redoDraft,
+                                        onOpenHistory = { showDraftHistory = true },
+                                        onOpenCitations = { showCitationsDialog = true },
+                                        onShareDocx = {
+                                            val data = viewModel.buildCurrentCourtDecisionData()
+                                            scope.launch {
+                                                val ok = DocumentShareAndPrintHelper.shareCourtDocx(
+                                                    context = context,
+                                                    data = data,
+                                                    chooserTitle = strings.shareDocxBtn,
+                                                )
+                                                if (!ok) {
+                                                    snackbarHostState.showSnackbar(strings.shareFailedNotice)
+                                                }
+                                            }
+                                        },
+                                        onSharePdf = {
+                                            val payload = viewModel.buildCurrentDraftPdfPayload()
+                                            scope.launch {
+                                                val ok = DocumentShareAndPrintHelper.shareLockedPdf(
+                                                    context = context,
+                                                    payload = payload,
+                                                    chooserTitle = strings.sharePdfBtn,
+                                                )
+                                                if (!ok) {
+                                                    snackbarHostState.showSnackbar(strings.shareFailedNotice)
+                                                }
+                                            }
+                                        },
+                                        onPrintPdf = {
+                                            val payload = viewModel.buildCurrentDraftPdfPayload()
+                                            scope.launch {
+                                                val ok = DocumentShareAndPrintHelper.printLockedPdf(
+                                                    context = context,
+                                                    payload = payload,
+                                                )
+                                                if (!ok) {
+                                                    snackbarHostState.showSnackbar(strings.printFailedNotice)
+                                                }
+                                            }
+                                        },
                                     )
 
                                     ZemeniTab.CHAT -> ChatPanel(
@@ -1047,6 +1106,8 @@ fun ZemeniWorkspaceScreen(
             content = content,
             closeLabel = strings.wordSheetCloseBtn,
             exportDocxLabel = strings.exportDocxButton,
+            shareLabel = strings.shareDocxBtn,
+            printLabel = strings.printButton,
             onExportDocx = {
                 val data = viewModel.buildCourtDecisionDataFromText(title, content)
                 pendingDocxData = data
@@ -1054,7 +1115,95 @@ fun ZemeniWorkspaceScreen(
                     CourtDecisionDocxExporter.suggestedFileName(data.caseNumber)
                 )
             },
+            onShareDocx = {
+                val data = viewModel.buildCourtDecisionDataFromText(title, content)
+                scope.launch {
+                    val ok = DocumentShareAndPrintHelper.shareCourtDocx(
+                        context = context,
+                        data = data,
+                        chooserTitle = strings.shareDocxBtn,
+                    )
+                    if (!ok) snackbarHostState.showSnackbar(strings.shareFailedNotice)
+                }
+            },
+            onPrint = {
+                val payload = LockedPdfPayload(
+                    courtName = uiState.courtName,
+                    title = title,
+                    caseType = activeCase?.category.orEmpty(),
+                    documentLabel = uiState.selectedDraftType.name,
+                    gradeBadge = uiState.selectedDraftGrade.name,
+                    bodyText = content,
+                )
+                scope.launch {
+                    val ok = DocumentShareAndPrintHelper.printLockedPdf(
+                        context = context,
+                        payload = payload,
+                    )
+                    if (!ok) snackbarHostState.showSnackbar(strings.printFailedNotice)
+                }
+            },
             onDismiss = { wordSheetDoc = null },
+        )
+    }
+
+    if (showEthDatePicker) {
+        val currentMeta = viewModel.activeCaseMeta()
+        EthiopianDatePickerDialog(
+            initialRawDate = currentMeta.ethiopianDate,
+            language = uiState.language,
+            strings = strings,
+            onDismiss = { showEthDatePicker = false },
+            onSelectDate = { picked ->
+                viewModel.updateActiveCaseMeta(currentMeta.copy(ethiopianDate = picked.formatted()))
+                showEthDatePicker = false
+            },
+        )
+    }
+
+    if (showDraftHistory) {
+        val versions = remember(uiState.draftHistoryRevision, uiState.activeCaseId) {
+            viewModel.activeDraftHistory()
+        }
+        val activeIdx = remember(uiState.draftHistoryRevision, uiState.activeCaseId) {
+            viewModel.activeDraftHistoryIndex()
+        }
+        DraftVersionHistoryDialog(
+            versions = versions,
+            currentIndex = activeIdx,
+            strings = strings,
+            onRestore = { idx ->
+                viewModel.restoreDraftVersion(idx)
+                showDraftHistory = false
+            },
+            onDismiss = { showDraftHistory = false },
+        )
+    }
+
+    if (showRemindersDialog) {
+        HearingRemindersDialog(
+            reminders = uiState.hearingReminders,
+            defaultCaseNumber = viewModel.activeCaseMeta().fileNumber.ifBlank { activeCase?.title.orEmpty() },
+            language = uiState.language,
+            strings = strings,
+            onAddReminder = { caseNo, ethDate, hour24, minute, note ->
+                viewModel.addHearingReminder(caseNo, ethDate, hour24, minute, note)
+            },
+            onDeleteReminder = viewModel::deleteHearingReminder,
+            onDismiss = { showRemindersDialog = false },
+        )
+    }
+
+    if (showCitationsDialog) {
+        QuickCitationsDialog(
+            language = uiState.language,
+            strings = strings,
+            onInsert = { snippet ->
+                viewModel.insertSnippetIntoDraft(snippet)
+                showCitationsDialog = false
+            },
+            onCopy = { snippet -> copyToClipboard(snippet) },
+            onDismiss = { showCitationsDialog = false },
         )
     }
 

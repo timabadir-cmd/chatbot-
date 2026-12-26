@@ -16,7 +16,11 @@ import com.example.util.ArchivePrecedentMatcher
 import com.example.util.CourtDecisionData
 import com.example.util.CourtDecisionDocxExporter
 import com.example.util.CourtHeaderType
+import com.example.util.DraftHistoryStack
+import com.example.util.EthiopianCalendarHelper
+import com.example.util.EthiopianDate
 import com.example.util.LegalSearchScope
+import com.example.util.QuickCitationsBank
 import com.example.voice.PreparedAudio
 import com.example.voice.parseSampleRateFromMime
 import com.example.voice.pcm16ToWavBytes
@@ -396,5 +400,116 @@ class ZemeniUnitTests {
         assertEquals(listOf("የውል መፍረስ ጉዳይ"), parsed.issues)
         assertEquals(listOf("ክሱ ተቀባይነት አግኝቷል።"), parsed.decisionItems)
         assertEquals(listOf("መዝገቡ ተዘግቷል፤ ወደ መዝገብ ቤት ይመለስ።"), parsed.closingLines)
+    }
+
+    @Test
+    fun ethiopianCalendarHelper_convertsRoundTripAcrossEnkutatashAndLeapYears() {
+        // Non-leap Enkutatash: 2025-09-11 == Meskerem 1, 2018
+        val enkutatash2018 = EthiopianCalendarHelper.fromGregorian(2025, 9, 11)
+        assertEquals(EthiopianDate(2018, 1, 1), enkutatash2018)
+        assertEquals(Triple(2025, 9, 11), EthiopianCalendarHelper.toGregorian(enkutatash2018))
+        assertFalse(EthiopianCalendarHelper.isEthiopianLeapYear(2018))
+        assertEquals(5, EthiopianCalendarHelper.daysInMonth(2018, 13))
+
+        // Leap year: 2019 E.C. (2019 mod 4 == 3) has 6 days in Pagume
+        assertTrue(EthiopianCalendarHelper.isEthiopianLeapYear(2019))
+        assertEquals(6, EthiopianCalendarHelper.daysInMonth(2019, 13))
+        val pagume6 = EthiopianDate(2019, 13, 6)
+        val (gy, gm, gd) = EthiopianCalendarHelper.toGregorian(pagume6)
+        assertEquals(pagume6, EthiopianCalendarHelper.fromGregorian(gy, gm, gd))
+
+        // Formatting and parsing round-trip
+        val formatted = pagume6.formatted()
+        assertEquals("06/13/2019 ዓ.ም.", formatted)
+        assertEquals(pagume6, EthiopianCalendarHelper.parseEthiopianDate(formatted))
+    }
+
+    @Test
+    fun draftHistoryStack_handlesPushUndoRedoBranchingAndMaxCap() {
+        val stack = DraftHistoryStack(maxEntries = 3)
+        assertFalse(stack.canUndo())
+        assertFalse(stack.canRedo())
+
+        assertTrue(stack.push("v1", "First draft text", 100L))
+        assertFalse(stack.push("dup", "First draft text", 101L))
+        assertTrue(stack.push("v2", "Second draft text", 200L))
+        assertTrue(stack.push("v3", "Third draft text", 300L))
+
+        assertTrue(stack.canUndo())
+        assertEquals("Second draft text", stack.undo()?.text)
+        assertTrue(stack.canRedo())
+        assertEquals("Third draft text", stack.redo()?.text)
+
+        // Branching truncates redo tail
+        assertEquals("Second draft text", stack.undo()?.text)
+        assertTrue(stack.push("branch", "Branched text", 400L))
+        assertFalse(stack.canRedo())
+        assertEquals(listOf("First draft text", "Second draft text", "Branched text"), stack.snapshot().map { it.text })
+
+        // Max cap evicts oldest
+        assertTrue(stack.push("v4", "Fourth text", 500L))
+        assertEquals(3, stack.snapshot().size)
+        assertEquals("Second draft text", stack.snapshot().first().text)
+
+        // jumpTo
+        assertEquals("Branched text", stack.jumpTo(1)?.text)
+        assertEquals(1, stack.currentIndex())
+    }
+
+    @Test
+    fun quickCitationsBank_hasUniqueIdsAndNonEmptyCategories() {
+        val ids = QuickCitationsBank.ALL.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        assertTrue(QuickCitationsBank.ALL.all { it.citationText.isNotBlank() && it.titleAm.isNotBlank() && it.titleEn.isNotBlank() })
+        com.example.util.CitationCategory.entries.forEach { cat ->
+            assertTrue("Category $cat must have snippets", QuickCitationsBank.byCategory(cat).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun archivePrecedentMatcher_returnsIdenticalResultsOnRepeatedCachedCall() {
+        val doc = StyleDoc(
+            id = "cached_doc",
+            name = "ፍ/መ/ቁ 5501 — ውልና ክፍያ",
+            caseType = "ፍትሐብሔር",
+            styleReference = false,
+            content = "የፍርድ ቤቱ ምርመራ፡ በፍትሐብሔር ሕግ ቁጥር 1731 መሠረት ውል በተዋዋዮች መካከል እንደ ሕግ ነው።",
+        )
+        val first = ArchivePrecedentMatcher.match(
+            activeCaseId = "c_new",
+            activeCategory = "ፍትሐብሔር",
+            caseQueryText = "የውል ክፍያ ክርክር 1731",
+            allStyleDocs = listOf(doc),
+            allCases = emptyList(),
+        )
+        val second = ArchivePrecedentMatcher.match(
+            activeCaseId = "c_new",
+            activeCategory = "ፍትሐብሔር",
+            caseQueryText = "የውል ክፍያ ክርክር 1731",
+            allStyleDocs = listOf(doc),
+            allCases = emptyList(),
+        )
+        assertEquals(first.similarPrecedents.map { it.id }, second.similarPrecedents.map { it.id })
+        assertEquals(first.similarPrecedents.map { it.similarityScore }, second.similarPrecedents.map { it.similarityScore })
+    }
+
+    @Test
+    fun powerToolsStrings_areNonBlankInBothLanguages() {
+        listOf(AppLanguage.AMHARIC, AppLanguage.ENGLISH).forEach { lang ->
+            val s = ZemeniI18n.get(lang)
+            assertTrue(s.shareDocxBtn.isNotBlank())
+            assertTrue(s.sharePdfBtn.isNotBlank())
+            assertTrue(s.printButton.isNotBlank())
+            assertTrue(s.scanEnhanceLabel.isNotBlank())
+            assertTrue(s.ethDatePickerTitle.isNotBlank())
+            assertTrue(s.ethDateApplyBtn.isNotBlank())
+            assertTrue(s.historyDialogTitle.isNotBlank())
+            assertTrue(s.historyRestoreBtn.isNotBlank())
+            assertTrue(s.remindersDialogTitle.isNotBlank())
+            assertTrue(s.reminderAddBtn.isNotBlank())
+            assertTrue(s.citationsDialogTitle.isNotBlank())
+            assertTrue(s.citationsInsertBtn.isNotBlank())
+            assertTrue(s.offlineCacheLoadedNotice.isNotBlank())
+        }
     }
 }

@@ -292,6 +292,39 @@ data class WorkspaceZemeniStrings(
     val sidebarSearchHint: String,
     val sidebarCasesCountFormat: String,
     val chatUserLabel: String,
+    val shareButton: String,
+    val printButton: String,
+    val shareDocxBtn: String,
+    val sharePdfBtn: String,
+    val shareFailedNotice: String,
+    val printFailedNotice: String,
+    val scanEnhanceLabel: String,
+    val scanEnhanceHint: String,
+    val photosPreparedBadgeFormat: String,
+    val ethDatePickerTitle: String,
+    val ethDateApplyBtn: String,
+    val ethDateTodayBtn: String,
+    val undoBtn: String,
+    val redoBtn: String,
+    val historyBtn: String,
+    val historyDialogTitle: String,
+    val historyEmptyLabel: String,
+    val historyRestoreBtn: String,
+    val historyRestoredNotice: String,
+    val historyWordsFormat: String,
+    val remindersBtn: String,
+    val remindersDialogTitle: String,
+    val reminderAddBtn: String,
+    val reminderEmptyLabel: String,
+    val reminderNoteHint: String,
+    val reminderTimeLabel: String,
+    val reminderSavedNotice: String,
+    val reminderDeletedNotice: String,
+    val citationsBtn: String,
+    val citationsDialogTitle: String,
+    val citationsInsertBtn: String,
+    val citationsInsertedNotice: String,
+    val offlineCacheLoadedNotice: String,
 )
 
 data class ZemeniStrings(
@@ -585,6 +618,39 @@ data class ZemeniStrings(
     val sidebarSearchHint get() = workspace.sidebarSearchHint
     val sidebarCasesCountFormat get() = workspace.sidebarCasesCountFormat
     val chatUserLabel get() = workspace.chatUserLabel
+    val shareButton get() = workspace.shareButton
+    val printButton get() = workspace.printButton
+    val shareDocxBtn get() = workspace.shareDocxBtn
+    val sharePdfBtn get() = workspace.sharePdfBtn
+    val shareFailedNotice get() = workspace.shareFailedNotice
+    val printFailedNotice get() = workspace.printFailedNotice
+    val scanEnhanceLabel get() = workspace.scanEnhanceLabel
+    val scanEnhanceHint get() = workspace.scanEnhanceHint
+    val photosPreparedBadgeFormat get() = workspace.photosPreparedBadgeFormat
+    val ethDatePickerTitle get() = workspace.ethDatePickerTitle
+    val ethDateApplyBtn get() = workspace.ethDateApplyBtn
+    val ethDateTodayBtn get() = workspace.ethDateTodayBtn
+    val undoBtn get() = workspace.undoBtn
+    val redoBtn get() = workspace.redoBtn
+    val historyBtn get() = workspace.historyBtn
+    val historyDialogTitle get() = workspace.historyDialogTitle
+    val historyEmptyLabel get() = workspace.historyEmptyLabel
+    val historyRestoreBtn get() = workspace.historyRestoreBtn
+    val historyRestoredNotice get() = workspace.historyRestoredNotice
+    val historyWordsFormat get() = workspace.historyWordsFormat
+    val remindersBtn get() = workspace.remindersBtn
+    val remindersDialogTitle get() = workspace.remindersDialogTitle
+    val reminderAddBtn get() = workspace.reminderAddBtn
+    val reminderEmptyLabel get() = workspace.reminderEmptyLabel
+    val reminderNoteHint get() = workspace.reminderNoteHint
+    val reminderTimeLabel get() = workspace.reminderTimeLabel
+    val reminderSavedNotice get() = workspace.reminderSavedNotice
+    val reminderDeletedNotice get() = workspace.reminderDeletedNotice
+    val citationsBtn get() = workspace.citationsBtn
+    val citationsDialogTitle get() = workspace.citationsDialogTitle
+    val citationsInsertBtn get() = workspace.citationsInsertBtn
+    val citationsInsertedNotice get() = workspace.citationsInsertedNotice
+    val offlineCacheLoadedNotice get() = workspace.offlineCacheLoadedNotice
 }
 
 object ZemeniI18n {
@@ -883,6 +949,39 @@ object ZemeniI18n {
             sidebarSearchHint = "መዝገብ ቁጥር ወይም ርዕስ ፈልግ...",
             sidebarCasesCountFormat = "%1\$d መዝገቦች",
             chatUserLabel = "ዳኛ",
+            shareButton = "አጋራ",
+            printButton = "አትም",
+            shareDocxBtn = "Word አጋራ",
+            sharePdfBtn = "PDF አጋራ",
+            shareFailedNotice = "ሰነዱን ማጋራት አልተቻለም።",
+            printFailedNotice = "የማተም አገልግሎት ማስጀመር አልተቻለም።",
+            scanEnhanceLabel = "የፎቶ ጥራት ማሻሻያ",
+            scanEnhanceHint = "የሰነድ ጽሁፍን አጥርቶ ያዘጋጃል",
+            photosPreparedBadgeFormat = "%1\$d ዝግጁ ፎቶ",
+            ethDatePickerTitle = "የኢትዮጵያ ቀን መቁጠሪያ",
+            ethDateApplyBtn = "ቀኑን ምረጥ",
+            ethDateTodayBtn = "ዛሬ",
+            undoBtn = "መልስ",
+            redoBtn = "ድገም",
+            historyBtn = "ታሪክ",
+            historyDialogTitle = "የረቂቅ ቅጂዎች ታሪክ",
+            historyEmptyLabel = "ገና የተቀመጠ የረቂቅ ታሪክ የለም።",
+            historyRestoreBtn = "መልሰህ አምጣ",
+            historyRestoredNotice = "የተመረጠው የረቂቅ ቅጂ ተመልሷል።",
+            historyWordsFormat = "%1\$d ቃላት",
+            remindersBtn = "ቀጠሮዎች",
+            remindersDialogTitle = "የችሎት ቀጠሮ ማስታወሻዎች",
+            reminderAddBtn = "ቀጠሮ መዝግብ",
+            reminderEmptyLabel = "ገና የተመዘገበ የችሎት ቀጠሮ የለም።",
+            reminderNoteHint = "ለምሳሌ፡ ለውሳኔ / ለምስክር መስሚያ",
+            reminderTimeLabel = "ሰዓት",
+            reminderSavedNotice = "የችሎት ቀጠሮ ማስታወሻው ተቀምጧል።",
+            reminderDeletedNotice = "ቀጠሮው ተሰርዟል።",
+            citationsBtn = "ጥቅሶች",
+            citationsDialogTitle = "ፈጣን የሕግ ጥቅሶችና ቅርጸቶች",
+            citationsInsertBtn = "ጨምር",
+            citationsInsertedNotice = "ጥቅሱ ወደ ረቂቁ ተጨምሯል።",
+            offlineCacheLoadedNotice = "ከሎካል ማህደር (Offline) ተከፍቷል",
         ),
     )
 
@@ -1176,6 +1275,39 @@ object ZemeniI18n {
             sidebarSearchHint = "Filter docket or title...",
             sidebarCasesCountFormat = "%1\$d cases",
             chatUserLabel = "Judge",
+            shareButton = "Share",
+            printButton = "Print",
+            shareDocxBtn = "Share Word",
+            sharePdfBtn = "Share PDF",
+            shareFailedNotice = "Could not share document.",
+            printFailedNotice = "Could not start printing.",
+            scanEnhanceLabel = "Smart Scan Clean-up",
+            scanEnhanceHint = "Sharpens contrast for photographed pleadings",
+            photosPreparedBadgeFormat = "%1\$d ready",
+            ethDatePickerTitle = "Ethiopian Calendar Date",
+            ethDateApplyBtn = "Apply Date",
+            ethDateTodayBtn = "Today",
+            undoBtn = "Undo",
+            redoBtn = "Redo",
+            historyBtn = "History",
+            historyDialogTitle = "Draft Version History",
+            historyEmptyLabel = "No draft revisions saved yet.",
+            historyRestoreBtn = "Restore",
+            historyRestoredNotice = "Draft revision restored.",
+            historyWordsFormat = "%1\$d words",
+            remindersBtn = "Reminders",
+            remindersDialogTitle = "Hearing Reminders",
+            reminderAddBtn = "Schedule",
+            reminderEmptyLabel = "No hearing reminders scheduled yet.",
+            reminderNoteHint = "e.g. For judgment / witness hearing",
+            reminderTimeLabel = "Time",
+            reminderSavedNotice = "Hearing reminder scheduled.",
+            reminderDeletedNotice = "Reminder removed.",
+            citationsBtn = "Citations",
+            citationsDialogTitle = "Quick Legal Citations & Clauses",
+            citationsInsertBtn = "Insert",
+            citationsInsertedNotice = "Clause inserted into draft.",
+            offlineCacheLoadedNotice = "Loaded from offline cache",
         ),
     )
 }
